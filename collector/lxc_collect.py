@@ -635,6 +635,8 @@ def auto_app_status(ctid, name, config, cache):
             app.update(installed=main["installed"], latest=main["latest"], update=main["update"])
         app["update_cmd"] = ("update" if kind == "ct" else
                              f'bash -c "$(curl -fsSL https://raw.githubusercontent.com/{SCRIPTS_REPO}/main/tools/addon/{slug}.sh)"')
+        if kind == "addon":
+            app["addon"] = slug   # no `update` command in the container: the application update runs this script
         return app
     return None
 
@@ -816,10 +818,15 @@ class LogShipper:
         self._flush()
 
 
-def stream_process(cmd, prefix, shipper, timeout, env=None):
-    """Run a command and stream its output line by line; returns (exit code, last line, error seen)."""
+def stream_process(cmd, prefix, shipper, timeout, env=None, answer=None):
+    """Run a command and stream its output line by line; returns (exit code, last line, error seen).
+
+    Without `answer` the command gets no input. With it, `answer(prompt)` is shown every unfinished line the command
+    leaves on screen (a question waiting for a reply) and returns None (not a question), or (reply, close): the reply
+    to type (None for none), and whether to close the input afterwards, so that any later question reads end of file."""
     # Output is read as bytes: text mode would turn the \r of spinners into as many lines.
-    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if answer else subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, env=env)
     timed_out = []
 
     def on_timeout():
@@ -828,19 +835,51 @@ def stream_process(cmd, prefix, shipper, timeout, env=None):
 
     timer = threading.Timer(timeout, on_timeout)
     timer.start()
-    last, saw_error = "", False
+    state = {"last": "", "error": False}
+
+    def emit(line, suffix=""):
+        if not READABLE_RE.search(CSI_RE.sub("", line)):
+            return  # nothing readable: the ASCII-art banner of the official scripts, frames, blank lines
+        shipper.write(f"{prefix}{line}\x1b[0m{suffix}\n")
+        state["last"] = CSI_RE.sub("", line).strip()
+        state["error"] = state["error"] or "[ERROR]" in line
+
     try:
-        for raw in iter(proc.stdout.readline, b""):
-            line = clean_line(raw.decode("utf-8", "replace"))
-            if not READABLE_RE.search(CSI_RE.sub("", line)):
-                continue  # nothing readable: the ASCII-art banner of the official scripts, frames, blank lines
-            shipper.write(f"{prefix}{line}\x1b[0m\n")
-            last = CSI_RE.sub("", line).strip()
-            saw_error = saw_error or "[ERROR]" in line
+        if answer is None:
+            for raw in iter(proc.stdout.readline, b""):
+                emit(clean_line(raw.decode("utf-8", "replace")))
+        else:
+            pending = b""
+            for chunk in iter(lambda: os.read(proc.stdout.fileno(), 4096), b""):
+                *lines, pending = (pending + chunk).split(b"\n")
+                for raw in lines:
+                    emit(clean_line(raw.decode("utf-8", "replace")))
+                prompt = clean_line(pending.decode("utf-8", "replace"))
+                reply = answer(CSI_RE.sub("", prompt).strip()) if prompt and not proc.stdin.closed else None
+                if reply is None:
+                    continue
+                text, close = reply
+                emit(prompt, f" \x1b[36m[{'answered ' + text if text is not None else 'no answer'}]\x1b[0m")
+                pending = b""
+                try:
+                    if text is not None:
+                        proc.stdin.write(text.encode() + b"\n")
+                        proc.stdin.flush()
+                    if close:
+                        proc.stdin.close()
+                except OSError:
+                    pass   # the command already ended
+            if pending:
+                emit(clean_line(pending.decode("utf-8", "replace")))
         code = proc.wait()
     finally:
         timer.cancel()
-    return (124 if timed_out else code), last, saw_error
+        if proc.stdin and not proc.stdin.closed:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+    return (124 if timed_out else code), state["last"], state["error"]
 
 
 def upgrade_step(ctid, shipper):
@@ -891,10 +930,10 @@ def upgrade_containers(ctids, config, shipper, backup=False):
 
 
 def map_containers(fn, todo, workers, shipper):
-    """Run fn((ctid, name)) for every container, a few at a time. An exception in one container becomes a failed
+    """Run fn((ctid, name, ...)) for every container, a few at a time. An exception in one container becomes a failed
     result for that container alone: the results of the others are kept."""
     def safe(item):
-        ctid, name = item
+        ctid, name = item[:2]
         try:
             return fn(item)
         except Exception as e:
@@ -906,7 +945,8 @@ def map_containers(fn, todo, workers, shipper):
         return list(pool.map(safe, todo))
 
 
-NO_UPDATE_COMMAND = "stopped, or no update command (container not created by a helper script)"
+NO_UPDATE_COMMAND = ("stopped, or no update command (neither created by a helper script nor running a "
+                     "community-scripts add-on with an update)")
 
 
 SCRIPT_UNAVAILABLE = "official script unavailable or rejected (see the console)"
@@ -916,14 +956,22 @@ def fetch_update_apps_script(ref="main"):
     return cached_fetch(f"https://raw.githubusercontent.com/{SCRIPTS_REPO}/{ref}/{UPDATE_APPS_PATH}", 3600)
 
 
+def scripts_ref(config, shipper):
+    """The branch, tag or commit of community-scripts the update scripts come from, or None if it is not valid."""
+    ref = str(config.get("scripts_ref") or "main")
+    if not re.fullmatch(r"[\w.-]+", ref):
+        shipper.write(f"scripts_ref {ref!r} is not a valid branch, tag or commit\n")
+        return None
+    return ref
+
+
 def official_update_script(config, shipper):
     """The official update script, downloaded from GitHub and run as root on the host: say exactly which one runs.
 
     `scripts_ref` (a commit, tag or branch of community-scripts, default main) pins the version, and
     `update_apps_sha256` refuses any other content. Returns None when it cannot be used."""
-    ref = str(config.get("scripts_ref") or "main")
-    if not re.fullmatch(r"[\w.-]+", ref):
-        shipper.write(f"scripts_ref {ref!r} is not a valid branch, tag or commit\n")
+    ref = scripts_ref(config, shipper)
+    if not ref:
         return None
     script = fetch_update_apps_script(ref)
     if not script:
@@ -954,11 +1002,106 @@ def apps_step(ctid, script, backup_storage, shipper):
     return ok, (last if ok else (last or f"exit code {code}"))[:200], ""
 
 
-def update_apps(job, config, shipper):
-    """Run the official "PVE LXC Apps Update" script without interaction, one instance per container."""
-    script = official_update_script(config, shipper)
+# ---------------------------------------------------------------- community-scripts add-ons
+
+ADDON_TIMEOUT = 1800
+ADDON_CHOICE_RE = re.compile(r"update\s*\(1\).*uninstall\s*\(2\)", re.IGNORECASE)   # "Update (1), Uninstall (2), ..."
+ADDON_YES_NO_RE = re.compile(r"[(<\[]\s*y\s*/\s*n\s*[)>\]]", re.IGNORECASE)          # (y/N), <y/N>, [y/n]
+ADDON_PROMPT_RE = re.compile(r"(?:[)>\]]|:)\s*:?\s*$")                              # any other question
+
+
+def addon_answerer():
+    """Replies to the questions of an add-on script, the way someone who only wants the update would.
+
+    "Uninstall?" (the script asks it first) gets no, "Update?" gets yes and the "Update (1), Uninstall (2), Cancel
+    (3)" menu gets 1; the input is then closed. Any other question (a port, a password, removing a legacy install)
+    is not answered: the input is closed, so the script reads end of file and stops instead of guessing."""
+    noes = []
+
+    def answer(prompt):
+        if ADDON_CHOICE_RE.search(prompt):
+            return "1", True
+        if ADDON_YES_NO_RE.search(prompt):
+            if re.search(r"uninstall|remove|delete", prompt, re.IGNORECASE):
+                noes.append(prompt)
+                return ("n", False) if len(noes) <= 3 else (None, True)
+            if re.search(r"\bupdate\b", prompt, re.IGNORECASE):
+                return "y", True
+            return None, True
+        return (None, True) if ADDON_PROMPT_RE.search(prompt) else None
+
+    return answer
+
+
+def addon_app(ctid, name, config, cache):
+    """The add-on application found in a container by the automatic detection, or None."""
+    if str(ctid) in config.get("apps", {}) or not config.get("auto_apps", True):
+        return None   # a manual entry: whatever the name says, the detection is not what the page shows
+    app = auto_app_status(str(ctid), name, config, cache)
+    return app if app and app.get("addon") and re.fullmatch(r"[\w.-]+", app["addon"]) else None
+
+
+def addon_script(slug, config, shipper):
+    """The add-on script, downloaded from GitHub (same `scripts_ref` as update-apps.sh) to run as root in a container.
+
+    `addon_sha256` ({"<add-on>": "<sha256>"}) pins one; with `update_apps_sha256` set, an add-on must be pinned too."""
+    ref = scripts_ref(config, shipper)
+    if not ref:
+        return None
+    path = f"tools/addon/{slug}.sh"
+    script = cached_fetch(f"https://raw.githubusercontent.com/{SCRIPTS_REPO}/{ref}/{path}", 3600)
     if not script:
-        return [{"label": "update-apps.sh", "ok": False, "message": SCRIPT_UNAVAILABLE}]
+        shipper.write(f"Could not download {path} at {ref} (network issue?)\n")
+        return None
+    digest = hashlib.sha256(script.encode()).hexdigest()
+    shipper.write(f"Add-on script {SCRIPTS_REPO}/{path} at {ref}, sha256 {digest}\n")
+    expected = str((config.get("addon_sha256") or {}).get(slug) or "").strip().lower()
+    if expected and expected != digest:
+        shipper.write(f"Refused: addon_sha256.{slug} in the collector config is {expected}\n")
+        return None
+    if not expected and config.get("update_apps_sha256"):
+        shipper.write(f"Refused: update_apps_sha256 pins the official script, pin this one too with "
+                      f"addon_sha256.{slug}\n")
+        return None
+    return script
+
+
+def addon_step(ctid, name, config, shipper, storage=None):
+    """Update the add-on of one LXC by running its script inside the container; returns (ok, message, note).
+
+    The container is backed up first when `storage` is given. The installed version is read again afterwards: an
+    exit code of 0 is not enough, the script also exits with 0 when it skips the update."""
+    prefix = f"[CT {ctid}] "
+    app = addon_app(ctid, name, config, {})
+    if not app:
+        return False, NO_UPDATE_COMMAND, NO_UPDATE_COMMAND
+    if not app.get("update"):
+        return True, f"{app['name']} {app.get('installed', '?')}: already up to date", ""
+    script = addon_script(app["addon"], config, shipper)
+    if not script:
+        return False, "add-on script unavailable or rejected (see the console)", ""
+    if storage and not backup_container(ctid, storage, shipper):
+        return False, "backup failed: nothing was updated", "backup failed, nothing was updated"
+    shipper.write(f"{prefix}Add-on {app['addon']}: {app['name']} {app['installed']} -> {app['latest']}, "
+                  f"run inside the container (Uninstall? no, Update? yes, any other question: no answer)\n")
+    code, last, saw_error = stream_process(
+        in_container(ctid, ["env", "HOME=/root", "TERM=xterm", "bash", "-c", script], ADDON_TIMEOUT),
+        prefix, shipper, ADDON_TIMEOUT + HOST_TIMEOUT_MARGIN, answer=addon_answerer())
+    if code == 124:
+        return False, "timed out after 30 minutes", "timed out after 30 minutes"
+    if code != 0 or saw_error:
+        return False, (last or f"exit code {code}")[:200], ""
+    after = addon_app(ctid, name, config, {})
+    if not after or after.get("update"):
+        found = after.get("installed", "?") if after else "nothing"
+        message = f"{found} installed, {app['latest']} expected: the add-on script did not update it (see the console)"
+        return False, message[:200], message
+    return True, f"{after['name']} {after.get('installed', '?')}"[:200], ""
+
+
+def update_apps(job, config, shipper):
+    """Run the official "PVE LXC Apps Update" script without interaction, one instance per container. A container
+    without the `update` command of a helper script runs the script of its add-on instead, if one was detected."""
     storage = config.get("backup_storage")
     backup = "update_apps" in backup_actions(job)
     if backup and not storage:
@@ -966,22 +1109,28 @@ def update_apps(job, config, shipper):
     running = {int(c[0]): c[2] for c in list_containers() if c[1] == "running"}
     results, todo, skipped = [], [], []
     for ctid in job["ctids"]:
-        has_update = ctid in running and pct_exec(ctid, "test -f /usr/bin/update")[0] == 0
-        if has_update:
-            todo.append((ctid, running[ctid]))
-        else:
+        if ctid not in running:
             results.append({"label": f"CT {ctid}", "ok": False, "message": NO_UPDATE_COMMAND})
             skipped.append(ctid)
+        else:
+            official = pct_exec(ctid, "test -f /usr/bin/update")[0] == 0
+            todo.append((ctid, running[ctid], official))
+    script = official_update_script(config, shipper) if any(item[2] for item in todo) else None
     workers = int(config.get("app_update_workers", 2))
     backup_note = f", backing up to {storage} first" if backup else ", no backup"
-    shipper.write(f"Application update of {len(todo)} container(s) with the official script "
+    shipper.write(f"Application update of {len(todo)} container(s) with the official script or their add-on script "
                   f"({workers} in parallel{backup_note})\n")
     for ctid in skipped:
         finish(shipper, ctid, False, NO_UPDATE_COMMAND)
 
     def one(item):
-        ctid, name = item
-        ok, message, note = apps_step(ctid, script, storage if backup else None, shipper)
+        ctid, name, official = item
+        if not official:
+            ok, message, note = addon_step(ctid, name, config, shipper, storage if backup else None)
+        elif not script:
+            ok, message, note = False, SCRIPT_UNAVAILABLE, ""
+        else:
+            ok, message, note = apps_step(ctid, script, storage if backup else None, shipper)
         finish(shipper, ctid, ok, note)
         return {"label": f"CT {ctid} {name}", "ok": ok, "message": message}
 
@@ -1236,15 +1385,16 @@ def update_chain(job, config, shipper):
                   f"({workers} in parallel, "
                   f"{'backup before ' + ', '.join(CHAIN_NAMES[a] for a in actions if a in backed) if backed else 'no backup'})\n")
 
-    def run_step(action, ctid):
+    def run_step(action, ctid, name):
         if action == "upgrade_os":
             return upgrade_step(ctid, shipper)
         if action == "update_apps":
+            # The backup, if any, was made before the first backed up step.
+            if pct_exec(ctid, "test -f /usr/bin/update")[0] != 0:
+                return addon_step(ctid, name, config, shipper)
             if not script:
                 return False, SCRIPT_UNAVAILABLE, ""
-            if pct_exec(ctid, "test -f /usr/bin/update")[0] != 0:
-                return False, NO_UPDATE_COMMAND, NO_UPDATE_COMMAND
-            return apps_step(ctid, script, None, shipper)  # the backup, if any, was made before the first backed up step
+            return apps_step(ctid, script, None, shipper)
         return docker_step(ctid, job, shipper, config)
 
     def one(item):
@@ -1260,7 +1410,7 @@ def update_chain(job, config, shipper):
                     return {"label": label, "ok": False, "message": "; ".join(done)[:200]}
                 backed_up = True
             shipper.write(f"{prefix}== {CHAIN_NAMES[action]} ==\n")
-            ok, message, note = run_step(action, ctid)
+            ok, message, note = run_step(action, ctid, name)
             done.append(f"{CHAIN_NAMES[action]}: {message or ('ok' if ok else 'failed')}")
             if not ok:
                 later = [CHAIN_NAMES[a] for a in mine[index + 1:]]
