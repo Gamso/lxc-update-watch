@@ -211,9 +211,11 @@ def docker_updatable_containers(state):
 
 
 def app_updatable_containers(state):
-    """Containers whose application has an update AND that have the `update` command of a helper script."""
+    """Containers whose application has an update AND that the collector can update: the `update` command of a helper
+    script, or the script of a community-scripts add-on (run inside the container)."""
     return [ct for ct in state["containers"]
-            if ct["status"] == "running" and ct.get("helper_script") and (ct.get("app") or {}).get("update")]
+            if ct["status"] == "running" and (ct.get("app") or {}).get("update")
+            and (ct.get("helper_script") or (ct.get("app") or {}).get("addon"))]
 
 
 def upgradable_containers(state):

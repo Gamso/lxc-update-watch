@@ -163,6 +163,15 @@ def test_upgrade_and_app_update_target_the_right_containers(web, token_headers, 
     assert apps.get_json()["ctids"] == [100]  # 101 has no helper-script command, 102 has no application update
 
 
+def test_an_addon_application_update_is_offered(web, token_headers, sample_report):
+    sample_report["containers"][2]["app"] = {"name": "filebrowser-quantum", "installed": "1.5.6-stable",
+                                             "latest": "2.1.0-stable", "update": True, "addon": "filebrowser-quantum"}
+    sample_report["containers"][1]["app"] = {"name": "Paperless", "installed": "3.3.4", "latest": "3.4", "update": True}
+    post_report(web, token_headers, sample_report)
+    apps = web.post("/api/actions", json={"action": "update_apps"})
+    assert apps.get_json()["ctids"] == [100, 102]   # 102 runs an add-on; 101 has neither `update` nor an add-on
+
+
 def test_backup_needs_a_configured_storage(web, token_headers, sample_report):
     sample_report["backup_storage"] = None
     post_report(web, token_headers, sample_report)

@@ -99,7 +99,9 @@ def test_auto_detection_matches_addons_by_normalized_name(helper_script_env, mon
     monkeypatch.setattr(c, "pct_exec", fake_container({"/root/.filebrowser-quantum": "1.5.6-stable"}))
     app = c.auto_app_status("105", "filebrowserquantum", {}, {})
     assert (app["installed"], app["latest"], app["update"]) == ("1.5.6-stable", "2.0.2-stable", True)
-    assert "tools/addon/filebrowser-quantum.sh" in app["update_cmd"]
+    assert "tools/addon/filebrowser-quantum.sh" in app["update_cmd"] and app["addon"] == "filebrowser-quantum"
+    monkeypatch.setattr(c, "pct_exec", fake_container({"/root/.opencloud": "7.4.0"}))
+    assert "addon" not in c.auto_app_status("119", "opencloud", {}, {})   # a container script has `update`
 
 
 def test_auto_detection_ignores_unrelated_containers(helper_script_env, monkeypatch):
@@ -170,6 +172,52 @@ def test_stream_process_prefixes_lines_and_detects_errors():
 def test_stream_process_reports_the_exit_code_and_timeouts():
     assert c.stream_process(python_command("import sys; sys.exit(3)"), "", Shipper(), 20)[0] == 3
     assert c.stream_process(python_command("import time; time.sleep(30)"), "", Shipper(), 0.5)[0] == 124
+
+
+PROMPTING = (
+    "import sys\n"
+    "def ask(q):\n"
+    "    sys.stdout.write(q); sys.stdout.flush()\n"
+    "    line = sys.stdin.readline()\n"
+    "    print('got ' + (line.strip() if line else 'EOF'))\n"
+    "print('FileBrowser Quantum is already installed.')\n"
+    "ask('  Uninstall FileBrowser Quantum? (y/N): ')\n"
+    "ask('  Update FileBrowser Quantum? (y/N): ')\n"
+    "ask('  Enter port number (Default: 8080): ')\n"
+)
+
+
+def test_stream_process_answers_the_questions_of_an_addon_script():
+    shipper = Shipper()
+    code, last, _ = c.stream_process(python_command(PROMPTING), "[CT 5] ", shipper, 20, answer=c.addon_answerer())
+    assert code == 0 and last == "Enter port number (Default: 8080): got EOF"   # input closed after "Update?"
+    lines = [line for line in shipper.text.splitlines() if "got" in line]
+    assert [c.CSI_RE.sub("", line).rsplit("got ", 1)[1] for line in lines] == ["n", "y", "EOF"]
+    assert "Uninstall FileBrowser Quantum? (y/N):" in shipper.text and "[answered n]" in shipper.text
+
+
+@pytest.mark.parametrize("prompt, reply", [
+    ("Uninstall FileBrowser Quantum? (y/N):", ("n", False)),
+    ("Would you like to uninstall FileBrowser? (y/N):", ("n", False)),
+    ("Update FileBrowser Quantum? (y/N):", ("y", True)),
+    ("Would you like to update FileBrowser? (y/N):", ("y", True)),
+    ("Update (1), Uninstall (2), Cancel (3)? [1/2/3]:", ("1", True)),
+    ("Uninstall legacy FileBrowser and continue with Quantum install? (y/n):", ("n", False)),
+    ("Also remove PostgreSQL database 'jellystat'? (y/N):", ("n", False)),
+    ("Enable visitor uploads (second service on port 3001)? (y/N):", (None, True)),
+    ("Enter port number (Default: 8080):", (None, True)),
+    ("Origin URL (e.g., http://192.168.1.1):", (None, True)),
+    ("Continue anyway on the Proxmox host? (y/N):", (None, True)),
+    ("Installing FileBrowser Quantum", None),               # a spinner line, not a question
+    ("Updating", None),
+])
+def test_addon_answers(prompt, reply):
+    assert c.addon_answerer()(prompt) == reply
+
+
+def test_addon_answers_stop_saying_no_after_three_times():
+    answer = c.addon_answerer()
+    assert [answer("Uninstall it? (y/N):") for _ in range(4)][-1] == (None, True)
 
 
 def test_collector_version_comes_from_the_version_file():
@@ -305,6 +353,93 @@ def test_application_update_closes_every_container(monkeypatch):
     assert [r["ok"] for r in results] == [True, False]
     assert "[CT 100] \x1b[32;1m== finished: ok" in shipper.text          # updated
     assert "[CT 102] stopped, or no update command" in shipper.text and "[CT 102] \x1b[31;1m== finished: failed" in shipper.text
+
+
+ADDON = {"name": "filebrowser-quantum", "installed": "1.5.6-stable", "latest": "2.1.0-stable", "update": True,
+         "addon": "filebrowser-quantum", "source": "helper-script (auto)"}
+
+
+def addon_env(monkeypatch, after=None, code=0, script="echo addon", update_cmd=False):
+    """Fake container 105 that runs an add-on: what the detection finds before and after its script, and the run."""
+    found = [dict(ADDON), after if after is not None else {**ADDON, "installed": "2.1.0-stable", "update": False}]
+    calls = {"detect": [], "runs": [], "fetched": []}
+
+    def fake_detect(ctid, name, config, cache):
+        calls["detect"].append((ctid, name))
+        return found[min(len(calls["detect"]) - 1, 1)]
+
+    def fake_stream(cmd, prefix, shipper, timeout, env=None, answer=None):
+        calls["runs"].append((cmd, answer))
+        return code, "Updated FileBrowser Quantum", False
+
+    monkeypatch.setattr(c, "auto_app_status", fake_detect)
+    monkeypatch.setattr(c, "cached_fetch", lambda url, ttl, token=None: calls["fetched"].append(url) or script)
+    monkeypatch.setattr(c, "stream_process", fake_stream)
+    monkeypatch.setattr(c, "list_containers", lambda: [("105", "running", "filebrowserquantum")])
+    monkeypatch.setattr(c, "pct_exec", lambda ctid, s, timeout=120: (0 if update_cmd else 1, ""))
+    return calls
+
+
+def test_an_addon_container_is_updated_with_its_own_script(monkeypatch):
+    calls = addon_env(monkeypatch)
+    shipper = Shipper()
+    results = c.update_apps({"ctids": [105], "backup": False}, {"app_update_workers": 1}, shipper)
+    assert results == [{"label": "CT 105 filebrowserquantum", "ok": True, "message": "filebrowser-quantum 2.1.0-stable"}]
+    cmd, answer = calls["runs"][0]
+    assert cmd[:4] == ["pct", "exec", "105", "--"] and answer is not None
+    assert cmd[-6:] == ["env", "HOME=/root", "TERM=xterm", "bash", "-c", "echo addon"]
+    assert calls["fetched"] == ["https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main/"
+                                "tools/addon/filebrowser-quantum.sh"]
+    assert "sha256" in shipper.text and "[CT 105] \x1b[32;1m== finished: ok" in shipper.text
+
+
+def test_an_addon_that_was_not_updated_is_a_failure(monkeypatch):
+    addon_env(monkeypatch, after=dict(ADDON))         # the script exited with 0 but skipped the update
+    result = c.update_apps({"ctids": [105]}, {}, Shipper())[0]
+    assert result["ok"] is False and "1.5.6-stable installed, 2.1.0-stable expected" in result["message"]
+    addon_env(monkeypatch, code=1)
+    assert c.update_apps({"ctids": [105]}, {}, Shipper())[0]["ok"] is False
+
+
+def test_an_addon_is_backed_up_only_once_it_is_known_to_need_it(monkeypatch):
+    calls = addon_env(monkeypatch)
+    order = []
+    monkeypatch.setattr(c, "backup_container", lambda ctid, storage, shipper: order.append(("vzdump", ctid)) or True)
+    c.update_apps({"ctids": [105], "backup": True}, {"backup_storage": "backup"}, Shipper())
+    assert order == [("vzdump", 105)] and len(calls["runs"]) == 1
+    calls_none = addon_env(monkeypatch)
+    monkeypatch.setattr(c, "auto_app_status", lambda *a: None)       # nothing detected: no backup, no run
+    order.clear()
+    result = c.update_apps({"ctids": [105], "backup": True}, {"backup_storage": "backup"}, Shipper())[0]
+    assert result["ok"] is False and result["message"] == c.NO_UPDATE_COMMAND and order == [] and not calls_none["runs"]
+
+
+def test_addon_scripts_follow_the_pins_of_the_config(monkeypatch):
+    addon_env(monkeypatch)
+    pinned_official = {"update_apps_sha256": "0" * 64}
+    result = c.update_apps({"ctids": [105]}, pinned_official, Shipper())[0]
+    assert result["ok"] is False and "add-on script unavailable" in result["message"]
+    import hashlib
+    digest = hashlib.sha256(b"echo addon").hexdigest()
+    ok = c.update_apps({"ctids": [105]}, {**pinned_official, "addon_sha256": {"filebrowser-quantum": digest}}, Shipper())
+    assert ok[0]["ok"] is True
+    calls = addon_env(monkeypatch)
+    c.update_apps({"ctids": [105]}, {"scripts_ref": "a1b2c3d"}, Shipper())
+    assert "/a1b2c3d/tools/addon/" in calls["fetched"][0]
+
+
+def test_a_manual_entry_is_never_updated_as_an_addon(monkeypatch):
+    calls = addon_env(monkeypatch)
+    result = c.update_apps({"ctids": [105]}, {"apps": {"105": {"repo": "o/fb"}}}, Shipper())[0]
+    assert result["ok"] is False and not calls["runs"] and not calls["detect"]
+
+
+def test_chain_updates_an_addon_container(monkeypatch):
+    calls = addon_env(monkeypatch)
+    job = {"actions": ["update_apps"], "targets": {"update_apps": [105]}, "ctids": [105]}
+    results = c.update_chain(job, {}, Shipper())
+    assert results[0]["ok"] is True and results[0]["message"] == "applications: filebrowser-quantum 2.1.0-stable"
+    assert calls["runs"][0][1] is not None
 
 
 # ---------------------------------------------------------------- Docker stacks
@@ -688,8 +823,9 @@ def test_an_official_script_that_changed_or_a_bad_ref_is_refused(monkeypatch):
     assert c.official_update_script({"update_apps_sha256": "0" * 64}, shipper) is None and "Refused" in shipper.text
     assert c.official_update_script({"scripts_ref": "../../evil"}, Shipper()) is None
     monkeypatch.setattr(c, "list_containers", lambda: [("100", "running", "a")])
+    monkeypatch.setattr(c, "pct_exec", lambda ctid, script, timeout=120: (0, ""))
     results = c.update_apps({"ctids": [100]}, {"update_apps_sha256": "0" * 64}, Shipper())
-    assert results == [{"label": "update-apps.sh", "ok": False, "message": c.SCRIPT_UNAVAILABLE}]
+    assert results == [{"label": "CT 100 a", "ok": False, "message": c.SCRIPT_UNAVAILABLE}]
 # ---------------------------------------------------------------- TLS to the web service
 
 def test_the_service_certificate_can_come_from_a_private_ca(monkeypatch):

@@ -117,6 +117,7 @@ The collector reads `/etc/lxc-update-watch.json` (override with `LXC_WATCH_CONFI
 | `registry_auth` | Credentials for private registries: `{"ghcr.io": {"username": "...", "token": "..."}}`. |
 | `scripts_ref` | Branch, tag or commit of community-scripts the official `update-apps.sh` is downloaded from (default `main`). A commit pins the script the application update runs as root. |
 | `update_apps_sha256` | Optional. SHA-256 the downloaded `update-apps.sh` must have; any other content is refused. The console of every application update shows the hash it ran. |
+| `addon_sha256` | Optional. `{"<add-on>": "<sha256>"}`: SHA-256 the script of an add-on (`tools/addon/<add-on>.sh`) must have. While `update_apps_sha256` is set, an add-on without an entry here is not updated. |
 | `server_ca_file` | Optional. PEM file of the certificate (or private CA) of an `https` `server_url` that is not signed by a public CA. |
 
 Environment of the web service (`/etc/lxc-update-watch.env`):
@@ -174,11 +175,14 @@ notes below).
 - **Update system** runs `apt-get upgrade` (never `dist-upgrade`) or `apk upgrade` in containers with pending
   packages, in parallel. Services may restart, Docker included.
 - **Update applications** runs the official `tools/pve/update-apps.sh` unattended, one instance per container, for
-  containers created by a helper script whose application has an update. With `backup_storage` set, the
+  containers created by a helper script, or running an add-on, whose application has an update. With `backup_storage` set, the
   *Back up before updating applications and Docker stacks* option of the Options menu (gear icon, on by default,
   remembered by the browser) runs a `vzdump` before each update. The *Back up before upgrading system packages*
   option next to it is off by default: tick it to back up before system updates too. Containers that need a reboot are listed in the console.
-  Add-ons have no `update` command: the page shows the command to run inside the container.
+  Add-ons (`tools/addon/`) have no `update` command: for them the collector downloads the add-on's script and runs
+  it inside the container, answering *Uninstall?* no and *Update?* yes (or `1` in an *Update (1), Uninstall (2)*
+  menu). Any other question gets no answer, so the script stops instead of guessing. The version is read again
+  afterwards: an update the script skipped is a failure.
 - **Update Docker stacks** is for the containers that have a Docker image with a newer version. Inside each container
   it finds the Docker Compose stacks of the running containers (Compose records the project directory and files in
   labels on every container it creates), then runs `docker compose pull` and `docker compose up -d` for each one: only
