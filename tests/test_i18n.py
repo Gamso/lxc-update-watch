@@ -66,6 +66,15 @@ def test_collector_error_codes_are_translated():
         assert f"err.{code}" in STRINGS[DEFAULT], code
 
 
+def test_failure_causes_of_the_collector_are_translated():
+    import lxc_collect
+    phrases = {phrase for _, phrase in lxc_collect.FAILURE_CAUSES} | {"package error"}
+    assert phrases == {text for key, text in STRINGS["en"].items() if key.startswith("cause.")}
+    message = "system: disk full (google-chrome-stable); not run: applications"
+    assert Translator("en").message(message) == message
+    assert Translator("fr").message(message) == "system: disque plein (google-chrome-stable); not run: applications"
+
+
 def test_translator_formats_and_falls_back():
     assert Translator("en")("last_check", host="pve", when="now") == "pve · last check: now"
     assert Translator("fr")("last_check", host="pve", when="maintenant") == "pve · dernière vérification : maintenant"

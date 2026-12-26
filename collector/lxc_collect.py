@@ -739,7 +739,7 @@ def safe_collect_one(entry, config, cache, progress=None):
 UPGRADE_SCRIPT = (
     '. /etc/os-release 2>/dev/null; '
     'case "$ID" in '
-    'debian|ubuntu) export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && '
+    'debian|ubuntu) export DEBIAN_FRONTEND=noninteractive LC_ALL=C; apt-get update -qq && '
     'apt-get -y -o Dpkg::Options::=--force-confold upgrade && { apt-get clean || true; };; '
     'alpine) apk update && apk upgrade;; '
     '*) echo "unsupported OS"; exit 2;; esac'
@@ -833,8 +833,50 @@ class LogShipper:
         self._flush()
 
 
+# What a failed command complained about, most telling first: a full disk also leaves broken packages behind, and apt
+# always ends with the same "Sub-process /usr/bin/dpkg returned an error code (1)". The page translates these phrases
+# (the "cause.*" keys of server/i18n.py, checked by a test).
+FAILURE_CAUSES = [(re.compile(pattern, re.IGNORECASE), phrase) for pattern, phrase in (
+    (r"no space left on device|you don't have enough free space in|disk quota exceeded", "disk full"),
+    (r"read-only file system", "read-only file system"),
+    (r"could not get lock|unable to (?:acquire|lock)", "package manager locked by another process"),
+    (r"dpkg was interrupted", "earlier installation interrupted, run dpkg --configure -a"),
+    (r"trying to overwrite .* which is also in package", "conflict between packages"),
+    (r"unmet dependencies|held broken packages", "unmet dependencies"),
+    (r"temporary failure (?:in name resolution|resolving)|could not resolve", "DNS name resolution failed"),
+    (r"NO_PUBKEY|EXPKEYSIG|repository .* is not signed", "repository signature refused"),
+)]
+DPKG_ERROR_RE = re.compile(r"^dpkg: error processing (?:package|archive) (\S+)")
+
+
+class FailureCause:
+    """Finds in the output of a command why it failed, for the case where its last line does not say it."""
+
+    def __init__(self):
+        self.rank, self.package, self.reason = len(FAILURE_CAUSES), "", None
+
+    def feed(self, line):
+        if self.package and self.reason is None:
+            self.reason = line   # dpkg gives its reason on the line after the package
+        match = DPKG_ERROR_RE.match(line)
+        if match and not self.package:   # "/var/cache/apt/archives/name_1.2_amd64.deb" or "name"
+            self.package = match.group(1).rsplit("/", 1)[-1].split("_", 1)[0]
+        for rank, (pattern, _) in enumerate(FAILURE_CAUSES[:self.rank]):
+            if pattern.search(line):
+                self.rank = rank
+                break
+
+    def text(self):
+        """The cause in a few words, with the package concerned if any; empty when nothing was recognized."""
+        if self.rank < len(FAILURE_CAUSES):
+            return FAILURE_CAUSES[self.rank][1] + (f" ({self.package})" if self.package else "")
+        return f"package error ({self.package}): {self.reason or 'see the console'}" if self.package else ""
+
+
 def stream_process(cmd, prefix, shipper, timeout, env=None, answer=None):
     """Run a command and stream its output line by line; returns (exit code, last line, error seen).
+
+    When the command fails and its output tells why (FailureCause), that cause replaces the last line.
 
     Without `answer` the command gets no input. With it, `answer(prompt)` is shown every unfinished line the command
     leaves on screen (a question waiting for a reply) and returns None (not a question), or (reply, close): the reply
@@ -851,12 +893,14 @@ def stream_process(cmd, prefix, shipper, timeout, env=None, answer=None):
     timer = threading.Timer(timeout, on_timeout)
     timer.start()
     state = {"last": "", "error": False}
+    cause = FailureCause()
 
     def emit(line, suffix=""):
         if not READABLE_RE.search(CSI_RE.sub("", line)):
             return  # nothing readable: the ASCII-art banner of the official scripts, frames, blank lines
         shipper.write(f"{prefix}{line}\x1b[0m{suffix}\n")
         state["last"] = CSI_RE.sub("", line).strip()
+        cause.feed(state["last"])
         state["error"] = state["error"] or "[ERROR]" in line
 
     try:
@@ -894,6 +938,9 @@ def stream_process(cmd, prefix, shipper, timeout, env=None, answer=None):
                 proc.stdin.close()
             except OSError:
                 pass
+    if (code != 0 or state["error"]) and not timed_out and cause.text():
+        state["last"] = cause.text()
+        shipper.write(f"{prefix}\x1b[31;1mCause: {state['last']}\x1b[0m\n")
     return (124 if timed_out else code), state["last"], state["error"]
 
 
@@ -1284,10 +1331,11 @@ def docker_step(ctid, job, shipper, config=None):
     for stack in stacks:
         shipper.write(f"{prefix}== stack {stack['project']} ({', '.join(stack['containers'])}) ==\n")
         bumps = tag_bumps(stack.get("images", []), auth, cache) if new_tags else []
-        code, _, _ = stream_process(in_container(ctid, ["sh", "-c", compose_script(stack, bumps)], 3600),
-                                    prefix, shipper, 3600 + HOST_TIMEOUT_MARGIN)
+        code, last, _ = stream_process(in_container(ctid, ["sh", "-c", compose_script(stack, bumps)], 3600),
+                                       prefix, shipper, 3600 + HOST_TIMEOUT_MARGIN)
         if code != 0:
-            failed.append(stack["project"])
+            known = any(last.startswith(phrase) for _, phrase in FAILURE_CAUSES)
+            failed.append(f"{stack['project']}: {last}" if known else stack["project"])
             shipper.write(f"{prefix}stack {stack['project']} failed (exit code {code})\n")
     if failed:
         return False, f"failed: {', '.join(failed)}"[:200], "old images kept" if job.get("cleanup") else ""

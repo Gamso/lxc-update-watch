@@ -1169,3 +1169,44 @@ def test_other_github_failures_keep_the_generic_error(github, monkeypatch):
     monkeypatch.setattr(c, "pct_exec", lambda *a, **k: (0, "1.0.0"))
     app = c.app_status("1", {"name": "App", "version_cmd": "app -v", "repo": "owner/app"}, "", {})
     assert app["error"] == "latest_version_unavailable"
+
+
+# ---------------------------------------------------------------- cause of a failure
+
+DPKG_FAILED = "E: Sub-process /usr/bin/dpkg returned an error code (1)"
+CHROME = "/var/cache/apt/archives/google-chrome-stable_159.0.8154.112-1_amd64.deb"
+
+
+@pytest.mark.parametrize("lines, expected", [
+    ([f"dpkg: error processing archive {CHROME} (--unpack):",
+      " cannot copy extracted data for './opt/x' to '/opt/x.dpkg-new': failed to write (No space left on device)",
+      "Errors were encountered while processing:", f" {CHROME}", DPKG_FAILED], "disk full (google-chrome-stable)"),
+    (["E: You don't have enough free space in /var/cache/apt/archives/."], "disk full"),
+    (["dpkg: error processing package sudo (--configure):",
+      " installed sudo package post-installation script subprocess returned error exit status 1", DPKG_FAILED],
+     "package error (sudo): installed sudo package post-installation script subprocess returned error exit status 1"),
+    (["E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 12 (apt)"],
+     "package manager locked by another process"),
+    (["E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem."],
+     "earlier installation interrupted, run dpkg --configure -a"),
+    (["Temporary failure resolving 'deb.debian.org'", "write failed: No space left on device"], "disk full"),
+    (["something else went wrong"], "something else went wrong"),       # not recognized: the last line, as before
+])
+def test_a_failure_reports_its_cause_instead_of_the_last_line(lines, expected):
+    shipper = Shipper()
+    code, last, _ = c.stream_process(python_command(f"print({chr(10).join(lines)!r}); raise SystemExit(100)"),
+                                     "[CT 120] ", shipper, 20)
+    assert (code, last) == (100, expected)
+    assert ("Cause: " in shipper.text) is (expected != lines[-1])
+
+
+def test_a_success_never_reports_a_cause():
+    shipper = Shipper()
+    result = c.stream_process(python_command("print('W: Temporary failure resolving x'); print('done')"), "", shipper, 20)
+    assert result == (0, "done", False) and "Cause" not in shipper.text
+
+
+def test_a_failed_docker_stack_says_that_the_disk_is_full(monkeypatch):
+    docker_env(monkeypatch)
+    monkeypatch.setattr(c, "stream_process", lambda *a, **k: (1, "disk full", False))
+    assert "web: disk full" in run_docker()[0]["message"]

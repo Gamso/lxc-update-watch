@@ -434,6 +434,15 @@ def test_cleanup_only_applies_to_docker_updates(web, token_headers, sample_repor
     assert job["backup"] is False and job["cleanup"] is False
 
 
+def test_the_cause_of_a_failure_is_translated_on_the_page(web, token_headers, sample_report):
+    post_report(web, token_headers, sample_report)
+    job = web.post("/api/actions", json={"action": "upgrade_os"}).get_json()
+    result = {"label": "CT 100 vaultwarden", "ok": False, "message": "disk full (google-chrome-stable)"}
+    web.post(f"/api/jobs/{job['id']}/result", json={"results": [result]}, headers=token_headers)
+    assert "disk full (google-chrome-stable)" in web.get("/", headers={"Accept-Language": "en"}).get_data(as_text=True)
+    assert "disque plein (google-chrome-stable)" in web.get("/", headers={"Accept-Language": "fr"}).get_data(as_text=True)
+
+
 def test_autoremove_is_off_by_default_and_only_applies_to_system_updates(web, token_headers, sample_report):
     import app as web_app
     post_report(web, token_headers, sample_report)

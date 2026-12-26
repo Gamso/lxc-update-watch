@@ -211,7 +211,9 @@ notes below).
   not stop it), then checks again for a kernel. Set `allow_host_upgrade` to `false` in the collector config to remove
   the button. Once it is done, only the host's list is read again (the containers are not checked again).
 - **Last job card.** The results of the last job stay on the page, with its console. *Clear* (once the job is over)
-  removes them; more than three successes are folded into one line, failures always stay visible.
+  removes them; more than three successes are folded into one line, failures always stay visible. A failure shows its
+  cause when the output tells it (disk full, package manager locked, conflict between packages, DNS…) with the package
+  concerned, otherwise the last line of the output.
 - **Several at once.** The ticked updates form one job. The containers run in parallel (as many as the smallest of
   the workers settings of the ticked updates), but each container goes through the steps one after the other, always
   in this order: system, applications, Docker stacks. A container is backed up once, right before its first step
@@ -296,7 +298,7 @@ The interface is available in English and French. The language is taken from the
 selector of the Options menu, the gear icon at the top right of the page), then from the browser's `Accept-Language`, then defaults to English.
 Translations live in `server/i18n.py`; adding a language means adding one dictionary to `STRINGS`, its code to
 `SUPPORTED` and its name to `LANGUAGE_NAMES` (a test checks that every key exists in all languages). Technical
-output (console, job results, collector messages) is always in English.
+output (console, job results, collector messages) is always in English, except the recognized causes of a failed update.
 
 ## Versioning
 
