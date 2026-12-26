@@ -21,8 +21,12 @@ All notable changes to this project are documented here. The format follows
   to ntfy, Gotify, a Home Assistant webhook… when a job ends with failures.
 - *Take a Proxmox snapshot of each container before updating it* option (Options menu, off by default): faster than a
   `vzdump` backup. The last two snapshots taken this way are kept; if the snapshot fails, the container is not updated.
+- Choice of the containers to update: a box on each row (all ticked by default, with *Select all*), and an *Update*
+  button to update one container alone. `POST /api/actions` accepts the list as `ctids`.
 
 ### Changed
+- The types of update (system, applications, Docker stacks) are three boxes instead of a drop-down menu, and the
+  browser remembers them. The button says how many containers it will update.
 - *Update system* empties the apt package cache (`apt-get clean`) of Debian and Ubuntu containers after a successful
   upgrade: the downloaded packages used to pile up and could fill a small disk. No installed
   package is touched, and a failed clean does not make the update a failure.

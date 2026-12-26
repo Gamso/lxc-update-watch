@@ -56,15 +56,13 @@
 <p class="sub" id="msg" aria-live="polite"></p>
 <div id="progress" hidden><div class="track"><div class="fill"></div></div><p class="sub" id="progress-text" aria-live="polite"></p></div>
 <div class="actions">
-<details id="act-picker" class="picker"{% if view.job_active %} inert{% endif %}>
-<summary id="act-summary">{{ t('update_choose') }}</summary>
-<div class="menu">
-{% for action, key, label, items in [('upgrade_os', 'btn_upgrade_os', 'chain_upgrade_os', view.upgradable), ('update_apps', 'btn_update_apps', 'chain_update_apps', view.app_updatable), ('update_docker', 'btn_update_docker', 'chain_update_docker', view.docker_updatable)] %}
-<label{% if not items %} class="off"{% endif %}><input type="checkbox" value="{{ action }}" data-label="{{ t(label) }}" data-names="{{ items|map(attribute='name')|join(', ') }}" data-low="{{ items|map(attribute='low')|select|join('|') }}"{% if not items %} disabled{% endif %}> {{ t(key, n=items|length) }}</label>
+<fieldset id="act-types" class="types"{% if view.job_active %} disabled{% endif %}>
+<legend class="sr-only">{{ t('update_types') }}</legend>
+{% for u in view.update_types %}
+<label{% if not u.n %} class="off"{% endif %}><input type="checkbox" value="{{ u.action }}"{% if not u.n %} disabled{% endif %}> {{ u.text }}</label>
 {% endfor %}
-</div>
-</details>
-<button id="act-run" type="button" disabled>{{ t('update_run') }}</button>
+</fieldset>
+<button id="act-run" type="button" disabled>{{ t.plural('update_run', 0) }}</button>
 </div>
 <dialog id="low-dialog" aria-labelledby="low-title">
 <strong id="low-title">{{ t('low_space') }}</strong>
@@ -125,8 +123,11 @@
 
 {% if view.pending %}
 <h2>{{ t('sec_pending') }}</h2>
+{% if view.pending|selectattr('actions')|list %}<label class="select-all"><input type="checkbox" id="select-all"{% if view.job_active %} disabled{% endif %}> {{ t('select_all') }}</label>{% endif %}
 {% for r in view.pending %}
-<details class="row" data-ctid="{{ r.ctid }}">
+<div class="row pick" data-ctid="{{ r.ctid }}" data-actions="{{ r.actions|join(' ') }}" data-low="{{ r.low }}">
+{% if r.actions %}<input type="checkbox" class="ct-box" checked aria-label="{{ t('select_ct', ctid=r.ctid, name=r.name) }}"{% if view.job_active %} disabled{% endif %}>{% else %}<span></span>{% endif %}
+<details>
 <summary class="line"><span>{{ r.ctid }}</span><span class="name">{{ r.name }}</span>
 <span class="sys-cell"><span class="b {{ r.sys_kind }}">{{ r.sys_text }}</span>{% if r.disk_badge %}<span class="b {{ r.disk_badge[1] }}" title="{{ r.disk_badge[2] }}">{{ r.disk_badge[0] }}</span>{% endif %}</span>
 <span class="badges app-cell">{% for text, kind, title in r.app_badges %}<span class="b {{ kind }}" title="{{ title }}">{{ text }}</span>{% endfor %}</span></summary>
@@ -145,6 +146,8 @@
 {% if r.app_pending and r.update_cmd %}<br>{{ t('d_app_update') }} <code>{{ r.update_cmd }}</code>{% endif %}
 </div>
 </details>
+{% if r.actions %}<button type="button" class="ct-run" title="{{ t('update_row_title', ctid=r.ctid, name=r.name) }}" disabled>{{ t('update_row') }}</button>{% endif %}
+</div>
 {% endfor %}
 {% endif %}
 

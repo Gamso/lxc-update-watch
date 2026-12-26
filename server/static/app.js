@@ -34,7 +34,7 @@
   }
 
   var msg = document.getElementById('msg');
-  function act(action, extra) {
+  function act(action, extra, accepted) {
     msg.textContent = '';
     fetch('/api/actions', {
       method: 'POST',
@@ -43,6 +43,7 @@
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (body) {
         if (!r.ok) throw new Error((body.code && I18N.api_err[body.code]) || body.error || I18N.request_refused);
+        if (accepted) accepted();
         location.reload();
       });
     }).catch(function (e) { msg.textContent = e.message; });
@@ -91,49 +92,90 @@
   });
   var hostUpgrade = document.getElementById('act-host');
   if (hostUpgrade) hostUpgrade.addEventListener('click', function () { act('upgrade_host'); });
-  var picker = document.getElementById('act-picker'), run = document.getElementById('act-run');
-  if (picker && run) {
-    var boxes = [].slice.call(picker.querySelectorAll('input[type=checkbox]')), summary = document.getElementById('act-summary');
-    var placeholder = summary.textContent;
-    var chosen = function () { return boxes.filter(function (b) { return b.checked && !b.disabled; }); };
-    var refreshPicker = function () {
-      var list = chosen();
-      summary.textContent = list.length ? list.map(function (b) { return b.dataset.label; }).join(', ') : placeholder;
-      run.disabled = !list.length;
+  // Updates: the types ticked at the top say what to install, the boxes of the rows say where.
+  var run = document.getElementById('act-run');
+  if (run) {
+    var types = [].slice.call(document.querySelectorAll('#act-types input'));
+    var rows = [].slice.call(document.querySelectorAll('.row.pick')).filter(function (row) { return row.dataset.actions; });
+    var selectAll = document.getElementById('select-all'), lowDialog = document.getElementById('low-dialog'), waitingRun = null;
+    var boxOf = function (row) { return row.querySelector('.ct-box'); };
+    var idOf = function (row) { return Number(row.dataset.ctid); };
+    // What a run on these rows would install: only the ticked types at least one of them needs.
+    var actionsFor = function (list) {
+      return types.filter(function (type) {
+        return type.checked && !type.disabled && list.some(function (row) { return row.dataset.actions.split(' ').indexOf(type.value) >= 0; });
+      }).map(function (type) { return type.value; });
     };
-    boxes.forEach(function (b) { b.addEventListener('change', refreshPicker); });
-    document.addEventListener('click', function (e) { if (!picker.contains(e.target)) picker.open = false; });
-    var lowDialog = document.getElementById('low-dialog');
-    lowDialog.addEventListener('close', function () { if (lowDialog.returnValue === 'run') start(); });
-    run.addEventListener('click', function () {
-      var list = chosen();
-      if (!list.length) return;
-      var low = [];   // containers with little space left, once each even if several updates are ticked
-      list.forEach(function (b) {
-        (b.dataset.low ? b.dataset.low.split('|') : []).forEach(function (ct) { if (low.indexOf(ct) < 0) low.push(ct); });
+    var concerned = function (list) { return list.filter(function (row) { return actionsFor([row]).length; }); };
+    var ticked = function () { return concerned(rows.filter(function (row) { return boxOf(row).checked; })); };
+    var refreshSelection = function () {
+      var n = ticked().length, on = rows.filter(function (row) { return boxOf(row).checked; }).length;
+      run.textContent = fmt(n === 1 ? I18N.update_run_one : I18N.update_run_other, { n: n });
+      run.disabled = !n || CFG.jobActive;
+      rows.forEach(function (row) { row.querySelector('.ct-run').disabled = CFG.jobActive || !actionsFor([row]).length; });
+      if (selectAll) {
+        selectAll.checked = on > 0 && on === rows.length;
+        selectAll.indeterminate = on > 0 && on < rows.length;
+      }
+    };
+    // The page reloads itself after a check: the unticked containers stay so in this tab, until an update starts.
+    var saveUnticked = function () {
+      var off = rows.filter(function (row) { return !boxOf(row).checked; }).map(idOf);
+      try { sessionStorage.setItem('lxcw_unticked', JSON.stringify(off)); } catch (e) {}
+    };
+    try {
+      var unticked = JSON.parse(sessionStorage.getItem('lxcw_unticked') || '[]');
+      rows.forEach(function (row) { boxOf(row).checked = unticked.indexOf(idOf(row)) < 0; });
+    } catch (e) {}
+    var savedTypes = ['upgrade_os', 'update_apps'];
+    try { savedTypes = JSON.parse(localStorage.getItem('lxcw_types')) || savedTypes; } catch (e) {}
+    types.forEach(function (type) {
+      type.checked = !type.disabled && savedTypes.indexOf(type.value) >= 0;
+      type.addEventListener('change', function () {
+        savedTypes = savedTypes.filter(function (value) { return value !== type.value; }).concat(type.checked ? [type.value] : []);
+        try { localStorage.setItem('lxcw_types', JSON.stringify(savedTypes)); } catch (e) {}
+        refreshSelection();
       });
-      picker.open = false;
-      if (!low.length) return start();
-      document.getElementById('low-list').replaceChildren.apply(document.getElementById('low-list'), low.map(function (ct) {
+    });
+    rows.forEach(function (row) {
+      boxOf(row).addEventListener('change', function () { saveUnticked(); refreshSelection(); });
+      row.querySelector('.ct-run').addEventListener('click', function () { launch([row], true); });
+    });
+    if (selectAll) selectAll.addEventListener('change', function () {
+      rows.forEach(function (row) { boxOf(row).checked = selectAll.checked; });
+      saveUnticked();
+      refreshSelection();
+    });
+    var launch = function (list, alone) {   // alone: started from the button of a row, the boxes stay as they are
+      list = concerned(list);
+      if (!list.length) return;
+      var low = list.filter(function (row) { return row.dataset.low; });
+      if (!low.length) return start(list, alone);
+      var items = low.map(function (row) {
         var item = document.createElement('li');
-        item.textContent = ct;
+        item.textContent = row.dataset.low;
         return item;
-      }));
+      });
+      var lowList = document.getElementById('low-list');
+      lowList.replaceChildren.apply(lowList, items);
+      waitingRun = function () { start(list, alone); };
       lowDialog.returnValue = '';   // closed with Escape: nothing starts
       lowDialog.showModal();
-    });
-    var start = function () {
-      var list = chosen();
-      if (!list.length) return;
-      var values = list.map(function (b) { return b.value; });
-      var backupApps = !!(backup && backup.checked) && values.some(function (v) { return v !== 'upgrade_os'; });
-      var backupOs = !!(backupSystem && backupSystem.checked) && values.indexOf('upgrade_os') >= 0;
-      var withCleanup = !!(cleanup && cleanup.checked) && values.indexOf('update_docker') >= 0;
-      var withAutoremove = !!(autoremove && autoremove.checked) && values.indexOf('upgrade_os') >= 0;
-      act(values.length === 1 ? values[0] : values, { backup_apps: backupApps, backup_system: backupOs, cleanup: withCleanup,
-        autoremove: withAutoremove, snapshot: !!(snapshot && snapshot.checked) });
     };
-    refreshPicker();
+    var start = function (list, alone) {
+      var actions = actionsFor(list), has = function (value) { return actions.indexOf(value) >= 0; };
+      act(actions, {
+        ctids: list.map(idOf),
+        backup_apps: !!(backup && backup.checked) && (has('update_apps') || has('update_docker')),
+        backup_system: !!(backupSystem && backupSystem.checked) && has('upgrade_os'),
+        cleanup: !!(cleanup && cleanup.checked) && has('update_docker'),
+        autoremove: !!(autoremove && autoremove.checked) && has('upgrade_os'),
+        snapshot: !!(snapshot && snapshot.checked)
+      }, function () { try { if (!alone) sessionStorage.removeItem('lxcw_unticked'); } catch (e) {} });
+    };
+    lowDialog.addEventListener('close', function () { if (lowDialog.returnValue === 'run') waitingRun(); });
+    run.addEventListener('click', function () { launch(ticked()); });
+    refreshSelection();
   }
 
   // Live console: the collector streams the job output to the service and the page polls it. A line starting with

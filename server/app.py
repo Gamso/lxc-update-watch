@@ -283,12 +283,12 @@ def disk_badge(ct, tr):
     return tr("b_disk", n=disk["percent"]), kind, title
 
 
-def update_target(ct, tr):
-    """A container of the update menu; `low` is set when it has little space left for the update."""
+def low_space(ct, tr):
+    """The container and its free space if it has too little left for an update, otherwise an empty text."""
     disk = disk_of(ct)
-    low = disk is not None and disk["free"] < LOW_SPACE_BYTES
-    return {"ctid": ct["ctid"], "name": ct["name"],
-            "low": f"CT {ct['ctid']} {ct['name']} ({size_text(disk['free'], tr)})" if low else ""}
+    if not disk or disk["free"] >= LOW_SPACE_BYTES:
+        return ""
+    return f"CT {ct['ctid']} {ct['name']} ({size_text(disk['free'], tr)})"
 
 
 def remote_images(ct):
@@ -383,6 +383,7 @@ def host_view(state, tr):
 
 def build_view(state, tr):
     rows = []
+    updatable = {action: {ct["ctid"] for ct in CONTAINER_LISTS[action](state)} for action in CONTAINER_ACTIONS}
     for ct in state["containers"]:
         app_info = ct.get("app") or {}
         images = remote_images(ct)
@@ -393,6 +394,8 @@ def build_view(state, tr):
             "packages": ct.get("packages") or [],
             "sys_text": sys_text, "sys_kind": sys_kind,
             "app_badges": app_badges(ct, tr), "disk_badge": disk_badge(ct, tr),
+            "actions": [action for action in CONTAINER_ACTIONS if ct["ctid"] in updatable[action]],
+            "low": low_space(ct, tr),
             "pending": sys_pending or app_pending or bool(docker_pending),
             "sys_pending": sys_pending, "app_pending": app_pending,
             "docker_pending": docker_pending,
@@ -416,9 +419,8 @@ def build_view(state, tr):
         "stale": age_h > STALE_HOURS,
         "stale_hours": STALE_HOURS,
         "refreshing": refresh_requested_at() is not None,
-        "upgradable": [update_target(ct, tr) for ct in upgradable_containers(state)],
-        "app_updatable": [update_target(ct, tr) for ct in app_updatable_containers(state)],
-        "docker_updatable": [update_target(ct, tr) for ct in docker_updatable_containers(state)],
+        "update_types": [{"action": action, "text": tr(f"type_{action}", n=len(updatable[action])),
+                          "n": len(updatable[action])} for action in CONTAINER_ACTIONS],
         "disk_full": [f"CT {r['ctid']} {r['name']} ({r['disk']['percent']}%)" for r in
                       sorted((r for r in rows if r["disk_badge"] and r["disk_badge"][1] != "n"),
                              key=lambda r: -r["disk"]["percent"])],
@@ -724,7 +726,11 @@ def api_actions():
         api_error(409, "job_running", "a job is already running")
     if host_upgrade:
         return start_host_upgrade(state)
-    targets = {a: [ct["ctid"] for ct in CONTAINER_LISTS[a](state)] for a in actions}
+    chosen = body.get("ctids")   # the containers ticked on the page; without the list, all those with an update
+    if chosen is not None and not (isinstance(chosen, list) and all(type(ctid) is int for ctid in chosen)):
+        api_error(400, "invalid_containers", "ctids must be a list of container numbers")
+    targets = {a: [ct["ctid"] for ct in CONTAINER_LISTS[a](state) if chosen is None or ct["ctid"] in chosen]
+               for a in actions}
     targets = {a: ctids for a, ctids in targets.items() if ctids}
     if not targets:
         api_error(400, "no_containers", "no container to update")
