@@ -15,7 +15,7 @@ All notable changes to this project are documented here. The format follows
   of the generic last line (`Sub-process /usr/bin/dpkg returned an error code (1)`). The cause is repeated at the end
   of the console output and translated on the page.
 - Disk usage of every running container (its root file system), highlighted from 85 % and in red from 90 %, with a
-  banner listing the containers concerned. The page asks for a confirmation before updating a container with less than
+  notice for each container concerned. The page asks for a confirmation before updating a container with less than
   512 MB free.
 - `notify_url` collector option (with `notify_format` and `notify_token`): a message listing the failed updates is sent
   to ntfy, Gotify, a Home Assistant webhook… when a job ends with failures.
@@ -26,6 +26,7 @@ All notable changes to this project are documented here. The format follows
 - Search by name or number, and counters that filter the list (to update, system, applications, disk almost full).
 - *History* tab: the last 20 jobs with their results.
 - A container whose update failed shows the date and the cause on its row until that update succeeds.
+- Each notice at the top of the page can be hidden until it changes (for example a disk going from 90 % to 91 %).
 
 ### Changed
 - The types of update (system, applications, Docker stacks) are three boxes instead of a drop-down menu, and the

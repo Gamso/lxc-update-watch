@@ -90,6 +90,15 @@
       .then(function (r) { if (!r.ok) throw new Error(I18N.request_refused); location.reload(); })
       .catch(function (e) { msg.textContent = e.message; });
   });
+  [].forEach.call(document.querySelectorAll('[data-notice]'), function (button) {
+    button.addEventListener('click', function () {
+      button.disabled = true;
+      fetch('/api/notices/hide', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                   body: JSON.stringify({ key: button.dataset.notice }) })
+        .then(function (r) { if (!r.ok) throw new Error(I18N.request_refused); button.parentNode.remove(); })
+        .catch(function (e) { button.disabled = false; msg.textContent = e.message; });
+    });
+  });
   var hostUpgrade = document.getElementById('act-host');
   if (hostUpgrade) hostUpgrade.addEventListener('click', function () { act('upgrade_host'); });
   // Tabs of the page. The history is in the address (#history): it stays open when the page reloads itself.

@@ -6,7 +6,7 @@ import os
 import re
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, make_response, redirect, render_template, request, session, url_for
@@ -27,6 +27,7 @@ LOG_FILE = STATE_FILE.with_name("job.log")
 PROGRESS_FILE = STATE_FILE.with_name("progress.json")
 COLLECTOR_FILE = STATE_FILE.with_name("collector.json")
 HISTORY_FILE = STATE_FILE.with_name("history.json")
+HIDDEN_FILE = STATE_FILE.with_name("hidden.json")      # notices the user has hidden
 TOKEN = os.environ.get("LXC_WATCH_TOKEN", "")
 # The updates the page can start: a full check of the containers follows, and a backup can be taken first.
 CONTAINER_ACTIONS = ("upgrade_os", "update_apps", "update_docker")
@@ -341,6 +342,32 @@ def disk_view(ct, tr):
     return {"text": text, "kind": kind, "title": title, "percent": disk["percent"]}
 
 
+def notices(state, tr):
+    """The notices at the top of the page: [{"key", "text"}], hidden ones included.
+
+    The key identifies what a notice says, values included and whatever the language: a hidden notice whose value
+    changes has another key, so it is shown again."""
+    found = []
+    checked = datetime.fromisoformat(state["checked_at"])
+    if datetime.now(timezone.utc) - checked > timedelta(hours=STALE_HOURS):
+        found.append({"key": f"stale:{state['checked_at']}", "text": tr("stale", hours=STALE_HOURS)})
+    full = [(disk["percent"], ct) for ct in state["containers"]
+            if (disk := disk_of(ct)) and disk["percent"] >= DISK_WARNING]
+    for percent, ct in sorted(full, key=lambda item: -item[0]):
+        found.append({"key": f"disk:{ct['ctid']}:{percent}",
+                      "text": tr("disk_full", ct=f"CT {ct['ctid']} {ct['name']} ({percent}%)")})
+    collector = installed_collector_version(state)
+    if collector and collector != VERSION:
+        found.append({"key": f"version:{collector}:{VERSION}",
+                      "text": tr("version_mismatch", collector=collector, server=VERSION)})
+    return found
+
+
+def hidden_notices():
+    hidden = read_json(HIDDEN_FILE)
+    return hidden if isinstance(hidden, list) else []
+
+
 def row_filters(ct, disk):
     """The counters of the page a container belongs to: a click on one of them only shows its containers."""
     system, application, docker = pending_flags(ct)
@@ -475,22 +502,17 @@ def build_view(state, tr):
     others = [r for r in rows if not r["pending"]]
     running = [r for r in rows if r["status"] == "running"]
     checked = datetime.fromisoformat(state["checked_at"])
-    age_h = (datetime.now(timezone.utc) - checked).total_seconds() / 3600
+    hidden = hidden_notices()
     job = load_job()
     names = {ct["ctid"]: ct["name"] for ct in state["containers"]}
-    collector_version = installed_collector_version(state)
     return {
         "host": state.get("host", ""),
         "checked_raw": state["checked_at"],
         "checked_at": checked.astimezone().strftime(tr("date_fmt")),
-        "stale": age_h > STALE_HOURS,
-        "stale_hours": STALE_HOURS,
+        "notices": [n for n in notices(state, tr) if n["key"] not in hidden],
         "refreshing": refresh_requested_at() is not None,
         "update_types": [{"action": action, "text": tr(f"type_{action}", n=len(updatable[action])),
                           "n": len(updatable[action])} for action in CONTAINER_ACTIONS],
-        "disk_full": [f"CT {r['ctid']} {r['name']} ({r['disk']['percent']}%)" for r in
-                      sorted((r for r in rows if "disk" in r["filters"]),
-                             key=lambda r: -r["disk"]["percent"])],
         "backup_storage": state.get("backup_storage"),
         "history": history_view(history, tr),
         "job": job,
@@ -502,8 +524,7 @@ def build_view(state, tr):
         "counters": [{"filter": name, "label": tr(f"m_{name}"), "n": sum(name in r["filters"] for r in rows),
                       "total": len(running) if name == "pending" else None} for name in ("pending", "system", "apps", "disk")],
         "host_updates": host_view(state, tr),
-        "collector_version": collector_version,
-        "version_mismatch": bool(collector_version) and collector_version != VERSION,
+        "collector_version": installed_collector_version(state),
     }
 
 
@@ -624,6 +645,10 @@ def api_report():
     except ValueError:
         api_error(400, "invalid_date", "invalid date")
     write_json(STATE_FILE, report)
+    hidden = hidden_notices()
+    if hidden:   # forget those that are over: the same notice coming back later is a new one
+        current = {n["key"] for n in notices(report, translator())}
+        write_json(HIDDEN_FILE, [key for key in hidden if key in current])
     PROGRESS_FILE.unlink(missing_ok=True)  # the collection is complete: the live view is over
     # A request made while the collector was running is not covered by this report and stays pending.
     requested = refresh_requested_at()
@@ -738,6 +763,18 @@ def require_json_body():
     preflight, but only with a form encoding: requiring JSON keeps the browser's same-origin rules in charge."""
     if not isinstance(request.get_json(silent=True), dict):
         api_error(400, "json_required", "the body must be a JSON object")
+
+
+@app.post("/api/notices/hide")
+@serialized
+def api_notice_hide():
+    """Hide a notice of the page until it changes. A notice that is no longer current is ignored."""
+    require_json_body()
+    key, state = request.get_json().get("key"), load_state()
+    hidden = hidden_notices()
+    if state and key not in hidden and key in [n["key"] for n in notices(state, translator())]:
+        write_json(HIDDEN_FILE, [*hidden, key])
+    return jsonify(ok=True)
 
 
 @app.post("/api/refresh")
