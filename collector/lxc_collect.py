@@ -1680,7 +1680,7 @@ def main():
     if not args.dry_run and not args.if_requested and not config.get("server_url", "").startswith("https://"):
         # Once a day (the full check), not every minute: the poll would fill the journal.
         print("Note: server_url is not https, the token and the reports travel in clear text "
-              "(see 'Encrypting the traffic' in the README).", file=sys.stderr)
+              "(see 'Encrypting the traffic' in docs/security.md).", file=sys.stderr)
 
     if args.if_requested and not handle_requests(config):
         return
