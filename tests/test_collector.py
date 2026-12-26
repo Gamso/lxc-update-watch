@@ -1171,6 +1171,22 @@ def test_other_github_failures_keep_the_generic_error(github, monkeypatch):
     assert app["error"] == "latest_version_unavailable"
 
 
+# ---------------------------------------------------------------- disk space
+
+@pytest.mark.parametrize("line, expected", [
+    ("/dev/mapper/pve-vm--120--disk--0  4046560 3500000 326656  92% /", {"size": 4143677440, "free": 334495744, "percent": 92}),
+    ("                      3040000 912793 1887436  33% /", {"size": 3112960000, "free": 1932734464, "percent": 33}),
+    ("/dev/x 100 100 0 100% /", {"size": 102400, "free": 0, "percent": 100}),
+    ("df: /: cannot read", None),
+])
+def test_disk_usage_is_read_from_df(monkeypatch, line, expected):
+    header = "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+    monkeypatch.setattr(c, "pct_exec", lambda *a, **k: (0, (header + line).strip()))
+    assert c.disk_usage(120) == expected
+    monkeypatch.setattr(c, "pct_exec", lambda *a, **k: (124, ""))
+    assert c.disk_usage(120) is None
+
+
 # ---------------------------------------------------------------- cause of a failure
 
 DPKG_FAILED = "E: Sub-process /usr/bin/dpkg returned an error code (1)"

@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
   packages, unmet dependencies, a DNS failure, a refused repository signature or the package dpkg stopped on, instead
   of the generic last line (`Sub-process /usr/bin/dpkg returned an error code (1)`). The cause is repeated at the end
   of the console output and translated on the page.
+- Disk usage of every running container (its root file system), highlighted from 85 % and in red from 90 %, with a
+  banner listing the containers concerned. The page asks for a confirmation before updating a container with less than
+  512 MB free.
 
 ### Changed
 - *Update system* empties the apt package cache (`apt-get clean`) of Debian and Ubuntu containers after a successful

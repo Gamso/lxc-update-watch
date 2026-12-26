@@ -731,3 +731,49 @@ def test_the_check_time_is_marked_for_the_browser_time_zone(web, token_headers, 
     page = web.get("/", headers={"Accept-Language": "en"}).get_data(as_text=True)
     assert f'<time datetime="{sample_report["checked_at"]}">' in page and "last check: <time" in page
     assert '"date_fmt": "%Y-%m-%d %H:%M"' in page    # the browser formats it like the server
+
+
+# ---------------------------------------------------------------- disk space
+
+MB = 1024 ** 2
+
+
+def disk(percent, free_mb):
+    return {"size": 4000 * MB, "free": free_mb * MB, "percent": percent}
+
+
+def test_disk_usage_is_shown_with_a_warning_when_almost_full(web, token_headers, sample_report):
+    for ct, usage in zip(sample_report["containers"], (disk(43, 2280), disk(85, 600), disk(100, 0), disk(99, 1)),
+                         strict=True):
+        ct["disk"] = usage          # the last one is stopped: nothing is shown for it
+    post_report(web, token_headers, sample_report)
+    page = web.get("/", headers={"Accept-Language": "en"}).get_data(as_text=True)
+    assert '<span class="b n" title="2.2 GB free of 3.9 GB">Disk 43%</span>' in page
+    assert '<span class="b w" title="600 MB free of 3.9 GB">Disk 85%</span>' in page
+    assert '<span class="b e" title="0 MB free of 3.9 GB">Disk 100%</span>' in page
+    assert "Disk almost full: CT 102 alpine-box (100%), CT 101 paperless (85%)<" in page and "Disk 99%" not in page
+
+
+def test_the_update_menu_marks_the_containers_with_little_space(web, token_headers, sample_report):
+    sample_report["containers"][0]["disk"] = disk(43, 2280)
+    sample_report["containers"][2]["disk"] = disk(92, 319)
+    post_report(web, token_headers, sample_report)
+    menu = update_select(web)
+    assert menu.count("CT 102 alpine-box (319 MB)") == 1 and "CT 100" not in menu
+    assert '<dialog id="low-dialog"' in web.get("/").get_data(as_text=True)
+
+
+def test_a_report_without_disk_usage_still_works(web, token_headers, sample_report):
+    sample_report["containers"][0]["disk"] = None
+    sample_report["containers"][1]["disk"] = {"percent": "?"}
+    post_report(web, token_headers, sample_report)
+    page = web.get("/", headers={"Accept-Language": "en"}).get_data(as_text=True)
+    assert "almost full" not in page and "Disk " not in page and 'data-low=""' in page
+
+
+def test_the_live_check_shows_the_disk_usage(web, token_headers):
+    events = [{"type": "start", "containers": [{"ctid": 5, "name": "a", "status": "running"}]},
+              {"type": "step", "ctid": 5, "step": "system", "state": "done", "data": {"os_updates": 0, "disk": disk(91, 300)}}]
+    web.post("/api/progress", json={"run": "r", "events": events}, headers=token_headers)
+    live = web.get("/api/progress", headers={"Accept-Language": "en"}).get_json()["containers"]["5"]
+    assert live["disk"] == {"text": "Disk 91%", "kind": "e", "title": "300 MB free of 3.9 GB"}

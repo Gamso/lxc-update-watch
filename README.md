@@ -17,6 +17,8 @@ and can apply them from the page, with a live console and an optional backup fir
 - Proxmox host: the packages `apt-get dist-upgrade` would install on the node itself (the *Updates* panel of the
   Proxmox web interface), by origin (Proxmox, Debian), and an *Upgrade the host* button, which is refused when a
   new kernel is included (that one is for the Proxmox interface, where you can watch the reboot).
+- Disk usage of each container's root file system, with a warning from 85 %, and a confirmation before updating a
+  container with less than 512 MB free.
 - Bilingual interface (English / French), chosen with the EN / FR switch or the browser language.
 - Live check: **Check now** animates each container row while its system packages, application version and Docker
   images are being checked, with a progress bar.
@@ -171,6 +173,10 @@ concerned; tick one or several, then press *Run*. A click records a request on t
 output to the page's console, with one tab per container (waiting, running, ok or failed) and a color per
 container in the *All* view. There is no password: anyone who can open the page can start them (see the security
 notes below).
+
+If a container concerned has less than 512 MB free on its root file system (at the last check), the page lists it and
+asks for a confirmation first: an upgrade needs room for the downloads and for the new files next to the old ones.
+Other mount points are not checked.
 
 - **Update system** runs `apt-get upgrade` (never `dist-upgrade`) or `apk upgrade` in containers with pending
   packages, in parallel. Services may restart, Docker included. After a successful `apt-get upgrade` the downloaded
