@@ -71,6 +71,18 @@ STRINGS = {
         "m_system": "System",
         "m_apps": "Applications",
         "m_disk": "Disk almost full",
+        "tab_containers": "Containers",
+        "tab_history": "History",
+        "history_empty": "No update has been started from this page yet.",
+        "history_all": "All",
+        "history_failed": "With failures",
+        "history_no_failure": "No failure in the last updates.",
+        "history_passed": "Succeeded:",
+        "res_ko_n": "{n} failed",
+        "b_failed": "Failed on {date}",
+        "b_failed_cause": ": {cause}",
+        "d_failed": "Last update failed:",
+        "date_short": "%m-%d",
         "filter_title": "Show only these containers",
         "search": "Name or number of a container",
         "no_match": "No container matches.",
@@ -216,6 +228,18 @@ STRINGS = {
         "m_system": "Système",
         "m_apps": "Applications",
         "m_disk": "Disque presque plein",
+        "tab_containers": "Conteneurs",
+        "tab_history": "Historique",
+        "history_empty": "Aucune mise à jour n'a encore été lancée depuis cette page.",
+        "history_all": "Tous",
+        "history_failed": "Avec échec",
+        "history_no_failure": "Aucun échec dans les dernières mises à jour.",
+        "history_passed": "Réussis :",
+        "res_ko_n": "{n} en échec",
+        "b_failed": "Échec le {date}",
+        "b_failed_cause": " : {cause}",
+        "d_failed": "Échec de la dernière mise à jour :",
+        "date_short": "%d/%m",
         "filter_title": "N'afficher que ces conteneurs",
         "search": "Nom ou numéro d'un conteneur",
         "no_match": "Aucun conteneur ne correspond.",
@@ -303,7 +327,7 @@ STRINGS = {
 
 # Strings handed to the browser for the page's JavaScript.
 JS_KEYS = ("checking", "check_starts", "request_failed", "request_refused", "step_queued", "step_system",
-           "step_app", "step_docker", "live_progress", "date_fmt",
+           "step_app", "step_docker", "live_progress", "date_fmt", "date_short",
            "update_run_one", "update_run_other", "state_waiting", "state_running", "state_ok", "state_failed")
 
 
@@ -337,6 +361,10 @@ class Translator:
             if key.startswith("cause."):
                 text = text.replace(phrase, self(key))
         return text
+
+    def cause(self, text):
+        """The first recognized cause of failure in the result of a job, translated; empty if there is none."""
+        return next((self(key) for key, phrase in STRINGS[DEFAULT].items() if key.startswith("cause.") and phrase in text), "")
 
     def browser_strings(self):
         strings = {key: self(key) for key in JS_KEYS}

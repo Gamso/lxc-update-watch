@@ -657,7 +657,8 @@ def test_many_successes_are_folded_and_failures_stay_visible(web, token_headers,
 def test_a_few_successes_are_listed_as_they_are(web, token_headers, sample_report):
     post_report(web, token_headers, sample_report)
     finished_job(web, token_headers, [{"label": "CT 1", "ok": True, "message": "done"}])
-    assert "succeeded" not in web.get("/").get_data(as_text=True)
+    page = web.get("/").get_data(as_text=True)
+    assert "succeeded" not in page[:page.index('id="panel-history"')]        # the History tab does count them
 
 
 def test_the_last_job_can_be_cleared_once_it_is_over(web, token_headers, sample_report):
@@ -867,3 +868,100 @@ def test_the_live_check_shows_the_disk_usage(web, token_headers):
     web.post("/api/progress", json={"run": "r", "events": events}, headers=token_headers)
     live = web.get("/api/progress", headers={"Accept-Language": "en"}).get_json()["containers"]["5"]
     assert live["disk"] == {"text": "Disk 91%", "kind": "e", "title": "Disk: 300 MB free of 3.9 GB", "percent": 91}
+
+
+# ---------------------------------------------------------------- history and last failure
+
+def finish(web, token_headers, action, *results, **body):
+    """Start a job and deliver its results, given as (label, ok, message)."""
+    job = web.post("/api/actions", json={"actions": action if isinstance(action, list) else [action], **body}).get_json()
+    results = [{"label": label, "ok": ok, "message": message} for label, ok, message in results]
+    assert web.post(f"/api/jobs/{job['id']}/result", json={"results": results}, headers=token_headers).status_code == 200
+    return job
+
+
+def page_in(web, lang="en"):
+    return web.get("/", headers={"Accept-Language": lang}).get_data(as_text=True)
+
+
+DISK_FULL = ("CT 100 vaultwarden", False, "disk full (google-chrome-stable)")
+FIXED = ("CT 100 vaultwarden", True, "3 upgraded")
+
+
+def test_finished_jobs_are_listed_latest_first(web, token_headers, sample_report):
+    post_report(web, token_headers, sample_report)
+    assert "No update has been started from this page yet." in page_in(web)
+    finish(web, token_headers, "update_docker", ("CT 101 paperless", True, "1 stack(s) updated"))
+    finish(web, token_headers, "upgrade_os", DISK_FULL, ("CT 102 alpine-box", True, "OK"))
+    web.post("/api/jobs/dismiss", json={})                       # clearing the last job keeps the history
+    page = page_in(web)
+    history = page[page.index('id="panel-history"'):]
+    assert history.index("System update") < history.index("Docker stack update")
+    assert "✗ 1 failed" in history and "✗ CT 100 vaultwarden : disk full (google-chrome-stable)" in history
+    assert "Succeeded: CT 102 alpine-box" in history and history.count(" data-failed>") == 1
+
+
+def test_a_result_delivered_twice_is_recorded_once(web, token_headers, sample_report):
+    import app as web_app
+    post_report(web, token_headers, sample_report)
+    job = finish(web, token_headers, "upgrade_os", FIXED)
+    web.post(f"/api/jobs/{job['id']}/result", json={"results": []}, headers=token_headers)
+    assert len(web_app.load_history()) == 1
+
+
+def test_the_history_is_limited(web, token_headers, sample_report, monkeypatch):
+    import app as web_app
+    monkeypatch.setattr(web_app, "HISTORY_KEPT", 3)
+    monkeypatch.setattr(web_app, "HISTORY_SHOWN", 2)
+    post_report(web, token_headers, sample_report)
+    for _ in range(4):
+        finish(web, token_headers, "upgrade_os", FIXED)
+    assert len(web_app.load_history()) == 3 and page_in(web).count('class="row hist"') == 2
+
+
+def test_an_interrupted_job_is_in_the_history(web, token_headers, sample_report):
+    post_report(web, token_headers, sample_report)
+    job = web.post("/api/actions", json={"action": "upgrade_os"}).get_json()
+    web.post(f"/api/jobs/{job['id']}/start", headers=token_headers)
+    web.get("/api/jobs/pending", headers=token_headers)
+    page = page_in(web)
+    assert "interrupted: the collector stopped" in page[page.index('id="panel-history"'):]
+
+
+def test_a_failure_stays_on_the_row_until_the_same_update_succeeds(web, token_headers, sample_report):
+    sample_report["containers"][0]["docker"] = [{"image": "redis:7", "update": True}]
+    post_report(web, token_headers, sample_report)
+    finish(web, token_headers, "upgrade_os", DISK_FULL)
+    assert "Failed on <time" in row_of(web, 100) and "</time>: disk full</span>" in row_of(web, 100)
+    assert "Failed on" not in row_of(web, 102)
+    french = page_in(web, "fr")
+    assert "Échec le <time" in french and "</time> : disque plein</span>" in french
+    finish(web, token_headers, "update_docker", FIXED, ctids=[100])             # another type: the failure still stands
+    assert "Failed on" in row_of(web, 100)
+    finish(web, token_headers, "upgrade_os", FIXED, ctids=[100])
+    assert "Failed on" not in row_of(web, 100)
+
+
+def test_a_failure_of_several_updates_stands_until_each_of_them_succeeds(web, token_headers, sample_report):
+    post_report(web, token_headers, sample_report)
+    finish(web, token_headers, ["upgrade_os", "update_apps"], DISK_FULL)
+    finish(web, token_headers, "upgrade_os", FIXED)
+    assert "Failed on" in row_of(web, 100)          # the application was not updated
+    finish(web, token_headers, "update_apps", FIXED)
+    assert "Failed on" not in row_of(web, 100)
+
+
+def test_a_failure_is_over_once_the_container_is_up_to_date(web, token_headers, sample_report):
+    post_report(web, token_headers, sample_report)
+    finish(web, token_headers, "upgrade_os", DISK_FULL)
+    sample_report["containers"][0].update(os_updates=0, packages=[])         # repaired by hand
+    post_report(web, token_headers, sample_report)
+    assert "Failed on" not in page_in(web)
+
+
+def test_an_unknown_cause_is_only_in_the_tooltip_and_the_detail(web, token_headers, sample_report):
+    post_report(web, token_headers, sample_report)
+    finish(web, token_headers, "upgrade_os", ("CT 100 vaultwarden", False, "exit <code> 3"))
+    row = row_of(web, 100)
+    assert 'title="exit &lt;code&gt; 3">Failed on <time' in row and "</time></span>" in row
+    assert "Last update failed: exit &lt;code&gt; 3" in row

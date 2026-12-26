@@ -22,7 +22,16 @@ h1{font-size:22px;font-weight:500;margin:0}
 .opt-row select{font:inherit;font-size:13px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 8px;cursor:pointer}
 .sub{color:var(--muted);font-size:13px;margin:0}
 footer{margin-top:28px;text-align:center}
-.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:-8px 0 16px}
+.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 16px}
+.tablist{display:flex;gap:4px;margin:-8px 0 16px;border-bottom:1px solid var(--line)}
+.tablist button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--muted);font-size:14px;padding:6px 12px}
+.tablist button[aria-selected=true]{border-bottom-color:var(--fg);color:var(--fg)}
+.hist-filter{display:flex;gap:6px;margin:0 0 10px}
+.hist-filter button{padding:4px 12px}.hist-filter button[aria-pressed=true]{border-color:var(--fg)}
+.hist summary{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;padding:8px 14px;cursor:pointer;font-size:14px}
+.hist time{color:var(--muted);font-size:13px}.hist-title{flex:1;min-width:160px}
+.hist-ko,.hist-ok{font-size:13px}.hist-ko{color:var(--e-fg)}.hist-ok{color:var(--s-fg)}
+.hist-detail{padding:0 14px 10px}.hist-detail p{margin:0 0 4px}
 .types{display:flex;flex-wrap:wrap;gap:6px 16px;margin:0;padding:0;border:0}
 .types label,.select-all{display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
 .types label.off{color:var(--muted);cursor:default}
