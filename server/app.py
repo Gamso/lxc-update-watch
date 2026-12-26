@@ -740,7 +740,7 @@ def api_actions():
         api_error(400, "backup_not_configured", "backup_storage is not set in the collector config")
     job = {"id": uuid.uuid4().hex, "action": actions[0], "ctids": targets[actions[0]], "status": "pending",
            "backup": backup, "backup_actions": backup_actions, "cleanup": cleanup, "autoremove": autoremove,
-           "requested_at": now_iso(), "results": []}
+           "snapshot": body.get("snapshot") is True, "requested_at": now_iso(), "results": []}
     if len(actions) > 1:  # several updates: each container runs its steps one after the other
         job.update(action="update_chain", actions=actions, targets=targets,
                    ctids=sorted({ctid for ctids in targets.values() for ctid in ctids}))

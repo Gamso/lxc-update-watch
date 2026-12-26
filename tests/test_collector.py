@@ -1,6 +1,9 @@
+import http.server
+import json
 import shutil
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -1226,3 +1229,126 @@ def test_a_failed_docker_stack_says_that_the_disk_is_full(monkeypatch):
     docker_env(monkeypatch)
     monkeypatch.setattr(c, "stream_process", lambda *a, **k: (1, "disk full", False))
     assert "web: disk full" in run_docker()[0]["message"]
+
+
+# ---------------------------------------------------------------- snapshot before an update
+
+LISTING = """`-> before-migration            2026-01-02 10:00:00     mine
+ `-> lxcw_20261101120000         2026-11-01 12:00:00     lxc-update-watch: before an update
+  `-> lxcw_20261201120000        2026-12-01 12:00:00     lxc-update-watch: before an update
+   `-> lxcw_20261226120000       2026-12-26 12:00:00     lxc-update-watch: before an update
+    `-> current                                          You are here!"""
+
+
+def snapshot_env(monkeypatch, fail=()):
+    commands = chain_env(monkeypatch, fail=fail)
+    monkeypatch.setattr(c, "run", lambda cmd, timeout=120: (0, LISTING if "listsnapshot" in cmd else ""))
+    return commands
+
+
+def test_snapshot_keeps_the_last_two_and_never_touches_the_others(monkeypatch):
+    commands = snapshot_env(monkeypatch)
+    assert c.snapshot_container(101, Shipper()) == (True, "")
+    assert commands[0][:3] == ["pct", "snapshot", "101"] and c.SNAPSHOT_RE.fullmatch(commands[0][3])
+    assert commands[1:] == [["pct", "delsnapshot", "101", "lxcw_20261101120000"]]
+
+
+def test_a_snapshot_that_cannot_be_removed_does_not_stop_the_update(monkeypatch):
+    snapshot_env(monkeypatch, fail=("delsnapshot",))
+    shipper = Shipper()
+    assert c.snapshot_container(101, shipper)[0] is True and "remove it by hand" in shipper.text
+
+
+JOBS = [{"action": "upgrade_os"}, {"action": "update_apps"}, {"action": "update_docker"},
+        {"action": "update_chain", "actions": ["upgrade_os", "update_docker"],
+         "targets": {"upgrade_os": [101], "update_docker": [101]}}]
+
+
+def run_whole_job(monkeypatch, job, config=None):
+    """Run a job through run_job; returns the results sent to the service."""
+    sent = []
+    monkeypatch.setattr(c, "server_call", lambda config, method, path, body=None, timeout=15:
+                        sent.append(body["results"]) if path.endswith("/result") else {})
+    c.run_job(config or {}, {"id": "x", "ctids": [101], **job})
+    return sent[0]
+
+
+@pytest.mark.parametrize("job", JOBS, ids=lambda job: job["action"])
+def test_every_kind_of_job_takes_one_snapshot_first_when_asked(monkeypatch, job):
+    commands = snapshot_env(monkeypatch)
+    assert run_whole_job(monkeypatch, {**job, "snapshot": True})[0]["ok"] is True
+    assert commands[0][:2] == ["pct", "snapshot"] and sum(cmd[1] == "snapshot" for cmd in commands) == 1
+    commands.clear()
+    run_whole_job(monkeypatch, job)
+    assert commands and not any(cmd[1] == "snapshot" for cmd in commands)
+
+
+@pytest.mark.parametrize("job", JOBS, ids=lambda job: job["action"])
+def test_nothing_is_updated_when_the_snapshot_fails(monkeypatch, job):
+    commands = snapshot_env(monkeypatch, fail=("snapshot",))
+    result = run_whole_job(monkeypatch, {**job, "snapshot": True})[0]
+    assert result["ok"] is False and "snapshot failed, nothing was updated" in result["message"]
+    assert len(commands) == 1
+
+
+# ---------------------------------------------------------------- notification of the failures
+
+FAILED = [{"label": "CT 120 flaresolverr", "ok": False, "message": "disk full (google-chrome-stable)"},
+          {"label": "CT 101 a", "ok": True, "message": "done"}]
+
+
+@pytest.fixture
+def webhook():
+    """A local HTTP server that records what it receives; `status` is its answer."""
+    received = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        status = 200
+
+        def do_POST(self):
+            received.append((dict(self.headers), self.rfile.read(int(self.headers["Content-Length"])).decode()))
+            self.send_response(self.status)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/secret-topic", received, Handler
+    server.shutdown()
+    server.server_close()
+
+
+def test_failures_are_notified_as_text_or_json(webhook):
+    url, received, _ = webhook
+    c.notify_failures({"notify_url": url, "notify_token": "tk"}, FAILED)
+    headers, body = received[0]
+    assert headers["Title"].startswith("lxc-update-watch: 1 update(s) failed") and headers["Authorization"] == "Bearer tk"
+    assert body == "CT 120 flaresolverr: disk full (google-chrome-stable)"
+    c.notify_failures({"notify_url": url, "notify_format": "json"}, FAILED)
+    headers, body = received[1]
+    assert json.loads(body)["message"].startswith("CT 120") and "Authorization" not in headers
+
+
+def test_no_notification_without_a_failure_or_an_address(webhook):
+    url, received, _ = webhook
+    c.notify_failures({"notify_url": url}, FAILED[1:])
+    c.notify_failures({}, FAILED)
+    assert received == []
+
+
+def test_a_notification_that_fails_is_only_printed_without_the_address(webhook, capsys):
+    url, _, handler = webhook
+    handler.status = 403
+    for address in (url, "http://127.0.0.1:1/secret-topic", "file:///secret-topic", "http://[secret-topic"):
+        c.notify_failures({"notify_url": address}, FAILED)
+    errors = capsys.readouterr().err
+    assert errors.count("Could not send the notification") == 4 and "HTTP 403" in errors and "secret-topic" not in errors
+
+
+def test_a_job_with_failures_sends_its_result_then_the_notification(monkeypatch, webhook):
+    url, received, _ = webhook
+    snapshot_env(monkeypatch, fail=("snapshot",))
+    assert run_whole_job(monkeypatch, {**JOBS[0], "snapshot": True}, {"notify_url": url})[0]["ok"] is False
+    assert "CT 101 a: snapshot failed" in received[0][1]

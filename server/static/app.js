@@ -76,6 +76,13 @@
       try { localStorage.setItem('lxcw_autoremove', autoremove.checked ? '1' : '0'); } catch (e) {}
     });
   }
+  var snapshot = document.getElementById('opt-snapshot');
+  if (snapshot) {  // off unless it was ticked in this browser
+    try { snapshot.checked = localStorage.getItem('lxcw_snapshot') === '1'; } catch (e) {}
+    snapshot.addEventListener('change', function () {
+      try { localStorage.setItem('lxcw_snapshot', snapshot.checked ? '1' : '0'); } catch (e) {}
+    });
+  }
   var dismiss = document.getElementById('job-dismiss');
   if (dismiss) dismiss.addEventListener('click', function () {
     fetch('/api/jobs/dismiss', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
@@ -124,7 +131,7 @@
       var withCleanup = !!(cleanup && cleanup.checked) && values.indexOf('update_docker') >= 0;
       var withAutoremove = !!(autoremove && autoremove.checked) && values.indexOf('upgrade_os') >= 0;
       act(values.length === 1 ? values[0] : values, { backup_apps: backupApps, backup_system: backupOs, cleanup: withCleanup,
-        autoremove: withAutoremove });
+        autoremove: withAutoremove, snapshot: !!(snapshot && snapshot.checked) });
     };
     refreshPicker();
   }

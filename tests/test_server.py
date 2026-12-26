@@ -733,6 +733,19 @@ def test_the_check_time_is_marked_for_the_browser_time_zone(web, token_headers, 
     assert '"date_fmt": "%Y-%m-%d %H:%M"' in page    # the browser formats it like the server
 
 
+# ---------------------------------------------------------------- snapshot option
+
+def test_the_snapshot_option_is_off_by_default_and_applies_to_every_update(web, token_headers, sample_report):
+    import app as web_app
+    post_report(web, token_headers, sample_report)
+    page = web.get("/", headers={"Accept-Language": "en"}).get_data(as_text=True)
+    assert 'id="opt-snapshot">' in page and "Take a Proxmox snapshot" in page
+    for action in ("upgrade_os", "update_apps", "update_docker"):
+        for body, expected in (({}, False), ({"snapshot": True}, True), ({"snapshot": "yes"}, False)):
+            web_app.JOB_FILE.unlink(missing_ok=True)
+            assert web.post("/api/actions", json={"action": action, **body}).get_json()["snapshot"] is expected
+
+
 # ---------------------------------------------------------------- disk space
 
 MB = 1024 ** 2

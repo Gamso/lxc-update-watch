@@ -9,6 +9,7 @@ Run as root on the Proxmox host (it uses `pct`). Python 3.13+, standard library 
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -998,7 +999,7 @@ def upgrade_one(ctid, name, shipper, storage=None, autoremove=False):
     return {"label": f"CT {ctid} {name}", "ok": ok, "message": message}
 
 
-def upgrade_containers(ctids, config, shipper, backup=False, autoremove=False):
+def upgrade_containers(ctids, config, shipper, backup=False, autoremove=False, snapshot=False):
     storage = config.get("backup_storage")
     if backup and not storage:
         return [{"label": "Backup", "ok": False, "message": "backup_storage is not set in the collector config"}]
@@ -1016,16 +1017,47 @@ def upgrade_containers(ctids, config, shipper, backup=False, autoremove=False):
     for ctid in skipped:
         finish(shipper, ctid, False, "container stopped or not found")
     results += map_containers(lambda t: upgrade_one(*t, shipper, storage if backup else None, autoremove),
-                              todo, workers, shipper)
+                              todo, workers, shipper, snapshot)
     return sorted(results, key=lambda r: r["label"])
 
 
-def map_containers(fn, todo, workers, shipper):
+SNAPSHOT_RE = re.compile(r"\blxcw_\d{14}\b")   # only the snapshots taken here: the user's own are never removed
+SNAPSHOTS_KEPT = 2   # the one before the last update, and the one before that if a failed update was run again
+
+
+def snapshot_container(ctid, shipper):
+    """Proxmox snapshot of a container before touching it, then removal of the older ones taken here.
+
+    Returns (ok, reason of the failure). A snapshot that cannot be removed is only reported."""
+    prefix = f"[CT {ctid}] "
+    name = f"lxcw_{datetime.now():%Y%m%d%H%M%S}"
+    shipper.write(f"{prefix}Taking snapshot {name} before updating...\n")
+    code, last, _ = stream_process(["pct", "snapshot", str(ctid), name, "--description", "lxc-update-watch: before an update"],
+                                   prefix, shipper, 600)
+    if code != 0:
+        return False, "timed out after 10 minutes" if code == 124 else last or f"exit code {code}"
+    _, listing = run(["pct", "listsnapshot", str(ctid)])
+    for old in sorted(set(SNAPSHOT_RE.findall(listing)))[:-SNAPSHOTS_KEPT]:
+        shipper.write(f"{prefix}Removing the old snapshot {old}\n")
+        if stream_process(["pct", "delsnapshot", str(ctid), old], prefix, shipper, 600)[0] != 0:
+            shipper.write(f"{prefix}Could not remove the snapshot {old}, remove it by hand\n")
+    return True, ""
+
+
+def map_containers(fn, todo, workers, shipper, snapshot=False):
     """Run fn((ctid, name, ...)) for every container, a few at a time. An exception in one container becomes a failed
-    result for that container alone: the results of the others are kept."""
+    result for that container alone: the results of the others are kept.
+
+    With `snapshot`, each container gets a Proxmox snapshot first; without it, nothing is updated there."""
     def safe(item):
         ctid, name = item[:2]
         try:
+            if snapshot:
+                ok, reason = snapshot_container(ctid, shipper)
+                if not ok:
+                    finish(shipper, ctid, False, "snapshot failed, nothing was updated")
+                    return {"label": f"CT {ctid} {name}", "ok": False,
+                            "message": f"snapshot failed, nothing was updated: {reason}"[:200]}
             return fn(item)
         except Exception as e:
             message = f"internal error: {e}"[:200]
@@ -1225,7 +1257,7 @@ def update_apps(job, config, shipper):
         finish(shipper, ctid, ok, note)
         return {"label": f"CT {ctid} {name}", "ok": ok, "message": message}
 
-    results += map_containers(one, todo, workers, shipper)
+    results += map_containers(one, todo, workers, shipper, bool(job.get("snapshot")))
     return sorted(results, key=lambda r: r["label"])
 
 
@@ -1395,7 +1427,8 @@ def update_docker(job, config, shipper):
     shipper.write(f"Docker stack update of {len(todo)} container(s) ({', '.join(notes)})\n")
     for ctid in [r for r in job["ctids"] if r not in running]:
         finish(shipper, ctid, False, "container stopped or not found")
-    results += map_containers(lambda item: update_docker_one(*item, job, config, shipper), todo, workers, shipper)
+    results += map_containers(lambda item: update_docker_one(*item, job, config, shipper), todo, workers, shipper,
+                              bool(job.get("snapshot")))
     return sorted(results, key=lambda r: r["label"])
 
 
@@ -1514,7 +1547,7 @@ def update_chain(job, config, shipper):
         finish(shipper, ctid, True)
         return {"label": label, "ok": True, "message": "; ".join(done)[:200]}
 
-    results += map_containers(one, todo, workers, shipper)
+    results += map_containers(one, todo, workers, shipper, bool(job.get("snapshot")))
     return sorted(results, key=lambda r: r["label"])
 
 
@@ -1543,7 +1576,7 @@ def run_job(config, job):
     try:
         if job["action"] == "upgrade_os":
             results = upgrade_containers(job["ctids"], config, shipper, "upgrade_os" in backup_actions(job),
-                                         bool(job.get("autoremove")))
+                                         bool(job.get("autoremove")), bool(job.get("snapshot")))
         elif job["action"] == "update_apps":
             results = update_apps(job, config, shipper)
         elif job["action"] == "update_docker":
@@ -1561,6 +1594,37 @@ def run_job(config, job):
     shipper.write(f"\n== Done: {len(results) - failed} succeeded, {failed} failed ==\n")
     shipper.close()
     send_result(config, job["id"], results)
+    notify_failures(config, results)
+
+
+def notify_failures(config, results):
+    """Tell `notify_url` which updates of a job failed; nothing is sent when everything succeeded.
+
+    The body is plain text with the title in a header (what ntfy expects), or {"title", "message"} with
+    `notify_format` "json" (Gotify, a Home Assistant webhook...). A notification that cannot be sent is only printed:
+    the URL is left out because it may hold a secret."""
+    url, failed = config.get("notify_url"), [r for r in results if not r["ok"]]
+    if not url or not failed:
+        return
+    title = f"lxc-update-watch: {len(failed)} update(s) failed on {socket.gethostname()}"
+    message = "\n".join(f"{r['label']}: {r['message']}" for r in failed)
+    headers = {"User-Agent": USER_AGENT}
+    if config.get("notify_token"):
+        headers["Authorization"] = f"Bearer {config['notify_token']}"
+    if config.get("notify_format") == "json":
+        headers["Content-Type"], body = "application/json", json.dumps({"title": title, "message": message})
+    else:
+        headers.update({"Content-Type": "text/plain; charset=utf-8", "Title": title})
+        body = message
+    try:
+        if not str(url).startswith(("http://", "https://")):
+            raise ValueError("notify_url must start with http:// or https://")
+        with urllib.request.urlopen(urllib.request.Request(url, body.encode(), headers), timeout=15):
+            pass
+    except urllib.error.HTTPError as e:
+        print(f"Could not send the notification: HTTP {e.code}", file=sys.stderr)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        print(f"Could not send the notification: {type(e).__name__}", file=sys.stderr)
 
 
 RESULT_RETRY_DELAYS = (5, 15, 30, 60)

@@ -17,6 +17,10 @@ All notable changes to this project are documented here. The format follows
 - Disk usage of every running container (its root file system), highlighted from 85 % and in red from 90 %, with a
   banner listing the containers concerned. The page asks for a confirmation before updating a container with less than
   512 MB free.
+- `notify_url` collector option (with `notify_format` and `notify_token`): a message listing the failed updates is sent
+  to ntfy, Gotify, a Home Assistant webhook… when a job ends with failures.
+- *Take a Proxmox snapshot of each container before updating it* option (Options menu, off by default): faster than a
+  `vzdump` backup. The last two snapshots taken this way are kept; if the snapshot fails, the container is not updated.
 
 ### Changed
 - *Update system* empties the apt package cache (`apt-get clean`) of Debian and Ubuntu containers after a successful
