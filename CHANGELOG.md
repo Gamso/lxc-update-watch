@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- The README is shorter: the details are now in separate pages under `docs/`, with new screenshots.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added
