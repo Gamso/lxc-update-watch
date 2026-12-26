@@ -797,11 +797,11 @@ def test_the_counters_and_the_rows_agree(web, token_headers, sample_report):
     assert 'data-search="104 full"' in page and 'id="search"' in page
 
 
-def test_the_containers_without_an_update_are_folded(web, token_headers, sample_report):
+def test_the_containers_without_an_update_are_always_listed(web, token_headers, sample_report):
     post_report(web, token_headers, sample_report)
     page = web.get("/").get_data(as_text=True)
-    assert '<details id="others">' in page and '<span id="others-n">1</span>' in page
-    assert page.index('<details id="others">') < page.index('data-ctid="103"')
+    assert '<section id="others">' in page and '<span id="others-n">1</span>' in page
+    assert page.index('<section id="others">') < page.index('data-ctid="103"')
 
 
 def test_the_console_tabs_say_their_state_in_words(web, token_headers, sample_report):

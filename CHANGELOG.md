@@ -30,7 +30,7 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 - The types of update (system, applications, Docker stacks) are three boxes instead of a drop-down menu, and the
   browser remembers them. The button says how many containers it will update.
-- More compact list: one line per container, the disk usage as a thin bar, and the containers without an update folded.
+- More compact list: one line per container, with the disk usage as a thin bar.
 - The counters give a number of containers. *Untracked* gives way to *Disk almost full*.
 - Options menu: shorter labels, grouped into *Before each update* and *After a successful update*.
 - The console tabs show the state of each container with a sign (✓, ✗, ●, …) and in words for screen readers, not only
