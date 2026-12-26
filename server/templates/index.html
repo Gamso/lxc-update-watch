@@ -1,7 +1,7 @@
 {% macro cells(r) %}<span>{{ r.ctid }}</span><span class="name">{{ r.name }}</span>
 <span class="disk-cell">{% if r.disk_view %}{% set d = r.disk_view %}<span class="disk {{ d.kind }}" title="{{ d.title }}">{{ d.text }}<span class="meter"><i style="width:{{ d.percent }}%"></i></span></span>{% endif %}</span>
 <span class="sys-cell"><span class="b {{ r.sys_kind }}">{{ r.sys_text }}</span></span>
-<span class="badges app-cell">{% for text, kind, title in r.app_badges %}<span class="b {{ kind }}" title="{{ title }}">{{ text }}</span>{% endfor %}</span>{% endmacro -%}
+<span class="badges">{% if r.failure %}{% set f = r.failure %}{% set parts = t('b_failed', date='{date}').split('{date}') %}<span class="b e" title="{{ f.message }}">{{ parts[0] }}<time datetime="{{ f.at }}" data-short>{{ f.day }}</time>{{ parts[1] }}{% if f.cause %}{{ t('b_failed_cause', cause=f.cause) }}{% endif %}</span>{% endif %}<span class="badges app-cell">{% for text, kind, title in r.app_badges %}<span class="b {{ kind }}" title="{{ title }}">{{ text }}</span>{% endfor %}</span></span>{% endmacro -%}
 {% macro row_data(r) %}data-ctid="{{ r.ctid }}" data-filters="{{ r.filters|join(' ') }}" data-search="{{ r.ctid }} {{ r.name|lower }}"{% endmacro -%}
 <!doctype html>
 <html lang="{{ lang }}">
@@ -60,6 +60,11 @@
 </div>
 <p class="sub" id="msg" aria-live="polite"></p>
 <div id="progress" hidden><div class="track"><div class="fill"></div></div><p class="sub" id="progress-text" aria-live="polite"></p></div>
+<div class="tablist" role="tablist">
+<button type="button" role="tab" id="tab-containers" aria-controls="panel-containers" aria-selected="true">{{ t('tab_containers') }}</button>
+<button type="button" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false" tabindex="-1">{{ t('tab_history') }}</button>
+</div>
+<div role="tabpanel" id="panel-containers" aria-labelledby="tab-containers">
 <div class="actions">
 <fieldset id="act-types" class="types"{% if view.job_active %} disabled{% endif %}>
 <legend class="sr-only">{{ t('update_types') }}</legend>
@@ -136,6 +141,7 @@
 <details>
 <summary class="line">{{ cells(r) }}</summary>
 <div class="detail">
+{% if r.failure %}{{ t('d_failed') }} {{ r.failure.message }}<br>{% endif %}
 {% if r.disk_view %}{{ r.disk_view.title }}<br>{% endif %}
 {% for p in r.packages[:15] %}{{ p }}<br>{% endfor %}
 {% if r.packages|length > 15 %}{{ t('d_more', n=r.packages|length - 15) }}<br>{% endif %}
@@ -166,6 +172,23 @@
 {% endfor %}
 </details>
 {% endif %}
+</div>
+<div role="tabpanel" id="panel-history" aria-labelledby="tab-history" hidden>
+{% if view.history %}
+<div class="hist-filter"><button type="button" data-history="all" aria-pressed="true">{{ t('history_all') }}</button>
+<button type="button" data-history="failed" aria-pressed="false">{{ t('history_failed') }}</button></div>
+{% for h in view.history %}
+<details class="row hist"{% if h.failed %} data-failed{% endif %}><summary><time datetime="{{ h.at }}">{{ h.date }}</time><span class="hist-title">{{ h.title }}</span>
+{% if h.failed %}<span class="hist-ko">✗ {{ t('res_ko_n', n=h.failed|length) }}</span>{% endif %}
+{% if h.passed %}<span class="hist-ok">✓ {{ t('res_ok_n', n=h.passed|length) }}</span>{% endif %}</summary>
+<div class="hist-detail">
+{% for r in h.failed %}<p class="res ko">✗ {{ r.label }}{% if r.message %} : {{ t.message(r.message) }}{% endif %}</p>{% endfor %}
+{% if h.passed %}<p class="res">{{ t('history_passed') }} {{ h.passed|map(attribute='label')|join(', ') }}</p>{% endif %}
+</div></details>
+{% endfor %}
+<p class="sub" id="history-none" hidden>{{ t('history_no_failure') }}</p>
+{% else %}<p class="sub">{{ t('history_empty') }}</p>{% endif %}
+</div>
 {% endif %}
 <footer class="sub">lxc-update-watch v{{ version }}{% if view and view.collector_version %} · collector v{{ view.collector_version }}{% endif %}</footer>
 </main>

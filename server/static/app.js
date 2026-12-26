@@ -4,14 +4,14 @@
     return template.replace(/\{(\w+)\}/g, function (_, key) { return key in values ? values[key] : '{' + key + '}'; });
   }
   // Dates are written by the server in its own time zone: show them in the browser's, with the same format.
-  function localDate(iso) {
+  function localDate(iso, format) {
     var d = new Date(iso), pad = function (n) { return (n < 10 ? '0' : '') + n; };
     if (isNaN(d)) return null;
     var parts = { Y: d.getFullYear(), m: pad(d.getMonth() + 1), d: pad(d.getDate()), H: pad(d.getHours()), M: pad(d.getMinutes()) };
-    return I18N.date_fmt.replace(/%([YmdHM])/g, function (_, k) { return parts[k]; });
+    return format.replace(/%([YmdHM])/g, function (_, k) { return parts[k]; });
   }
   [].forEach.call(document.querySelectorAll('time[datetime]'), function (node) {
-    var text = localDate(node.getAttribute('datetime'));
+    var text = localDate(node.getAttribute('datetime'), 'short' in node.dataset ? I18N.date_short : I18N.date_fmt);
     if (text) node.textContent = text;
   });
   var btn = document.getElementById('refresh'), sub = document.getElementById('sub');
@@ -92,6 +92,44 @@
   });
   var hostUpgrade = document.getElementById('act-host');
   if (hostUpgrade) hostUpgrade.addEventListener('click', function () { act('upgrade_host'); });
+  // Tabs of the page. The history is in the address (#history): it stays open when the page reloads itself.
+  var pageTabs = ['containers', 'history'].map(function (name) { return document.getElementById('tab-' + name); });
+  if (pageTabs[0]) {
+    var showTab = function () {
+      pageTabs.forEach(function (tab) {
+        var on = (location.hash === '#history') === (tab.id === 'tab-history');
+        tab.setAttribute('aria-selected', String(on));
+        tab.tabIndex = on ? 0 : -1;
+        document.getElementById(tab.getAttribute('aria-controls')).hidden = !on;
+      });
+    };
+    pageTabs.forEach(function (tab, i) {
+      tab.addEventListener('click', function () {
+        history.replaceState(null, '', tab.id === 'tab-history' ? '#history' : location.pathname);
+        showTab();
+      });
+      tab.addEventListener('keydown', function (e) {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        pageTabs[1 - i].click();
+        pageTabs[1 - i].focus();
+      });
+    });
+    window.addEventListener('hashchange', showTab);
+    showTab();
+  }
+  var historyFilters = [].slice.call(document.querySelectorAll('[data-history]'));
+  historyFilters.forEach(function (button) {
+    button.addEventListener('click', function () {
+      var failedOnly = button.dataset.history === 'failed', shown = 0;
+      historyFilters.forEach(function (b) { b.setAttribute('aria-pressed', String(b === button)); });
+      [].forEach.call(document.querySelectorAll('.hist'), function (entry) {
+        entry.hidden = failedOnly && !('failed' in entry.dataset);
+        if (!entry.hidden) shown++;
+      });
+      document.getElementById('history-none').hidden = shown > 0;
+    });
+  });
+
   // Updates: the types ticked at the top say what to install, the boxes of the rows say where.
   var run = document.getElementById('act-run');
   if (run) {

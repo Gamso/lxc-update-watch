@@ -235,6 +235,11 @@ Other mount points are not checked.
 - **Notifications.** With `notify_url` in the collector config, a job that ends with failures sends the list of the
   containers concerned and the reasons. A job interrupted before its end (host rebooted, collector killed) sends
   nothing. On a public service such as ntfy.sh, anyone who knows the topic can read the messages.
+- **History tab.** The last 20 jobs, with the containers that failed (and why) and those that succeeded; *With failures*
+  hides the others. The console output is only kept for the last job. *Clear* on the last job card does not touch the
+  history.
+- **Failure on the row.** A container whose update failed shows the date and the cause until the same type of update
+  succeeds, or until a check finds nothing left to install.
 - **Last job card.** The results of the last job stay on the page, with its console. *Clear* (once the job is over)
   removes them; more than three successes are folded into one line, failures always stay visible. A failure shows its
   cause when the output tells it (disk full, package manager locked, conflict between packages, DNS…) with the package

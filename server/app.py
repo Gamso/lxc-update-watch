@@ -3,6 +3,7 @@ import functools
 import hmac
 import json
 import os
+import re
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -25,12 +26,15 @@ JOB_FILE = STATE_FILE.with_name("job.json")
 LOG_FILE = STATE_FILE.with_name("job.log")
 PROGRESS_FILE = STATE_FILE.with_name("progress.json")
 COLLECTOR_FILE = STATE_FILE.with_name("collector.json")
+HISTORY_FILE = STATE_FILE.with_name("history.json")
 TOKEN = os.environ.get("LXC_WATCH_TOKEN", "")
 # The updates the page can start: a full check of the containers follows, and a backup can be taken first.
 CONTAINER_ACTIONS = ("upgrade_os", "update_apps", "update_docker")
 JOB_ACTIONS = set(CONTAINER_ACTIONS) | {"upgrade_host"}
 BACKUP_ACTIONS = ("update_apps", "update_docker")
 LOG_MAX_BYTES = 1_000_000
+HISTORY_SHOWN = 20             # finished jobs listed in the History tab
+HISTORY_KEPT = 50              # more are kept, so that a failure stays on its row after many updates of other containers
 PROGRESS_MAX_AGE_S = 600       # a collection that sent nothing for this long is considered dead
 CHECK_STEPS = ("system", "app", "docker")
 JOB_MAX_AGE_H = 3
@@ -240,6 +244,59 @@ def job_title(job, tr):
     return tr(f"job_{job['action']}{suffix}")
 
 
+HISTORY_KEYS = ("id", "action", "actions", "targets", "ctids", "backup", "finished_at", "ok", "results")
+
+
+def load_history():
+    """The finished jobs, latest first, without their console output."""
+    history = read_json(HISTORY_FILE)
+    return history if isinstance(history, list) else []
+
+
+def record_job(job):
+    """Add a finished job to the history. The collector can deliver a result twice: the last one counts."""
+    entry = {key: job[key] for key in HISTORY_KEYS if key in job}
+    write_json(HISTORY_FILE, [entry, *(e for e in load_history() if e["id"] != job["id"])][:HISTORY_KEPT])
+
+
+CT_LABEL_RE = re.compile(r"CT (\d+)\b")
+
+
+def last_failure(ctid, actions, history):
+    """The last failed update of a container, until the same types of update succeed: {"at", "message"}, or None.
+
+    `actions` are the updates the container still needs: a failure of something it no longer needs is over."""
+    remaining = set(actions)
+    for job in history:
+        result = next((r for r in job["results"] if (m := CT_LABEL_RE.match(r["label"])) and int(m[1]) == ctid), None)
+        if not result:
+            continue
+        tried = {a for a, ctids in job["targets"].items() if ctid in ctids} if job.get("targets") else {job["action"]}
+        if not result["ok"] and tried & remaining:
+            return {"at": job["finished_at"], "message": result["message"]}
+        if result["ok"]:
+            remaining -= tried
+    return None
+
+
+def local_time(iso, fmt):
+    return datetime.fromisoformat(iso).astimezone().strftime(fmt)
+
+
+def failure_view(ct, actions, history, tr):
+    failure = last_failure(ct["ctid"], actions, history)
+    if not failure:
+        return None
+    return {"at": failure["at"], "day": local_time(failure["at"], tr("date_short")),
+            "cause": tr.cause(failure["message"]), "message": tr.message(failure["message"])}
+
+
+def history_view(history, tr):
+    return [{"title": job_title(job, tr), "at": job["finished_at"], "date": local_time(job["finished_at"], tr("date_fmt")),
+             "failed": [r for r in job["results"] if not r["ok"]], "passed": [r for r in job["results"] if r["ok"]]}
+            for job in history[:HISTORY_SHOWN]]
+
+
 def job_for_collector(job_id):
     job = load_job()
     if not job or job["id"] != job_id:
@@ -390,20 +447,21 @@ def host_view(state, tr):
 
 
 def build_view(state, tr):
-    rows = []
+    rows, history = [], load_history()
     updatable = {action: {ct["ctid"] for ct in CONTAINER_LISTS[action](state)} for action in CONTAINER_ACTIONS}
     for ct in state["containers"]:
         app_info = ct.get("app") or {}
         images = remote_images(ct)
         sys_text, sys_kind = system_badge(ct, tr)
         disk = disk_view(ct, tr)
+        actions = [action for action in CONTAINER_ACTIONS if ct["ctid"] in updatable[action]]
         sys_pending, app_pending, docker_pending = pending_flags(ct)
         rows.append({
             **ct,
             "packages": ct.get("packages") or [],
             "sys_text": sys_text, "sys_kind": sys_kind,
             "app_badges": app_badges(ct, tr), "disk_view": disk, "filters": row_filters(ct, disk),
-            "actions": [action for action in CONTAINER_ACTIONS if ct["ctid"] in updatable[action]],
+            "actions": actions, "failure": failure_view(ct, actions, history, tr),
             "low": low_space(ct, tr),
             "pending": sys_pending or app_pending or bool(docker_pending),
             "sys_pending": sys_pending, "app_pending": app_pending,
@@ -434,6 +492,7 @@ def build_view(state, tr):
                       sorted((r for r in rows if "disk" in r["filters"]),
                              key=lambda r: -r["disk"]["percent"])],
         "backup_storage": state.get("backup_storage"),
+        "history": history_view(history, tr),
         "job": job,
         "job_title": job_title(job, tr),
         "job_active": job_is_active(job),
@@ -785,6 +844,7 @@ def close_orphaned_job(job):
         job.update(status="done", ok=False, finished_at=now_iso(),
                    results=job.get("results") or [{"label": job["action"], "ok": False, "message": INTERRUPTED_MESSAGE}])
         write_json(JOB_FILE, job)
+        record_job(job)
     return job
 
 
@@ -818,6 +878,7 @@ def api_job_result(job_id):
                for r in body.get("results", []) if isinstance(r, dict)][:100]
     job.update(status="done", results=results, ok=all(r["ok"] for r in results), finished_at=now_iso())
     write_json(JOB_FILE, job)
+    record_job(job)
     return jsonify(ok=True)
 
 

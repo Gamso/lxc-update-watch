@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
 - Choice of the containers to update: a box on each row (all ticked by default, with *Select all*), and an *Update*
   button to update one container alone. `POST /api/actions` accepts the list as `ctids`.
 - Search by name or number, and counters that filter the list (to update, system, applications, disk almost full).
+- *History* tab: the last 20 jobs with their results.
+- A container whose update failed shows the date and the cause on its row until that update succeeds.
 
 ### Changed
 - The types of update (system, applications, Docker stacks) are three boxes instead of a drop-down menu, and the
