@@ -109,13 +109,14 @@
     var concerned = function (list) { return list.filter(function (row) { return actionsFor([row]).length; }); };
     var ticked = function () { return concerned(rows.filter(function (row) { return boxOf(row).checked; })); };
     var refreshSelection = function () {
-      var n = ticked().length, on = rows.filter(function (row) { return boxOf(row).checked; }).length;
+      var shown = rows.filter(function (row) { return !row.hidden; });   // Select all only concerns the rows on screen
+      var n = ticked().length, on = shown.filter(function (row) { return boxOf(row).checked; }).length;
       run.textContent = fmt(n === 1 ? I18N.update_run_one : I18N.update_run_other, { n: n });
       run.disabled = !n || CFG.jobActive;
       rows.forEach(function (row) { row.querySelector('.ct-run').disabled = CFG.jobActive || !actionsFor([row]).length; });
       if (selectAll) {
-        selectAll.checked = on > 0 && on === rows.length;
-        selectAll.indeterminate = on > 0 && on < rows.length;
+        selectAll.checked = on > 0 && on === shown.length;
+        selectAll.indeterminate = on > 0 && on < shown.length;
       }
     };
     // The page reloads itself after a check: the unticked containers stay so in this tab, until an update starts.
@@ -142,7 +143,7 @@
       row.querySelector('.ct-run').addEventListener('click', function () { launch([row], true); });
     });
     if (selectAll) selectAll.addEventListener('change', function () {
-      rows.forEach(function (row) { boxOf(row).checked = selectAll.checked; });
+      rows.forEach(function (row) { if (!row.hidden) boxOf(row).checked = selectAll.checked; });
       saveUnticked();
       refreshSelection();
     });
@@ -175,7 +176,37 @@
     };
     lowDialog.addEventListener('close', function () { if (lowDialog.returnValue === 'run') waitingRun(); });
     run.addEventListener('click', function () { launch(ticked()); });
-    refreshSelection();
+
+    // Counters and search: they only choose which rows are shown. A ticked row that is hidden is still updated, which
+    // is why the button always gives the total.
+    var allRows = [].slice.call(document.querySelectorAll('.row[data-search]')), search = document.getElementById('search');
+    var counters = [].slice.call(document.querySelectorAll('[data-filter]')), filter = '';
+    var pendingBox = document.getElementById('pending'), others = document.getElementById('others');
+    var applyFilter = function () {
+      var query = search.value.trim().toLowerCase(), shown = 0;
+      allRows.forEach(function (row) {
+        row.hidden = row.dataset.search.indexOf(query) < 0 || (filter !== '' && row.dataset.filters.split(' ').indexOf(filter) < 0);
+        if (!row.hidden) shown++;
+      });
+      counters.forEach(function (button) { button.setAttribute('aria-pressed', String(button.dataset.filter === filter)); });
+      if (pendingBox) pendingBox.hidden = !pendingBox.querySelector('.row:not([hidden])');
+      if (others) {
+        var n = others.querySelectorAll('.row:not([hidden])').length;
+        document.getElementById('others-n').textContent = n;
+        others.hidden = !n;
+        others.open = n > 0 && (filter !== '' || query !== '');   // a match must not stay folded
+      }
+      document.getElementById('no-match').hidden = shown > 0 || !allRows.length;
+      refreshSelection();
+    };
+    counters.forEach(function (button) {
+      button.addEventListener('click', function () {
+        filter = filter === button.dataset.filter ? '' : button.dataset.filter;   // a second click shows everything again
+        applyFilter();
+      });
+    });
+    search.addEventListener('input', applyFilter);
+    applyFilter();   // the browser may have kept the text of the search
   }
 
   // Live console: the collector streams the job output to the service and the page polls it. A line starting with
@@ -201,7 +232,9 @@
     if (!(ct in ctState) || ctState[ct] === 'ok' || ctState[ct] === 'failed') return;
     ctState[ct] = state;
     var tab = tabs.filter(function (t) { return t.dataset.ct === ct; })[0];
-    if (tab) tab.querySelector('.dot').className = 'dot ' + state;
+    if (!tab) return;
+    tab.querySelector('.dot').className = 'dot ' + state;
+    tab.querySelector('.state').textContent = I18N['state_' + state];
   }
   function appendStyled(parent, text) {
     var parts = text.replace(/\x1b\[[0-9;?]*[A-Za-ln-z]/g, '').split(/(\x1b\[[0-9;]*m)/);
@@ -288,6 +321,17 @@
     node.title = item.title || item.text;
     return node;
   }
+  function diskNode(disk) {
+    var node = document.createElement('span'), meter = document.createElement('span'), fill = document.createElement('i');
+    node.className = 'disk ' + disk.kind;
+    node.textContent = disk.text;
+    node.title = disk.title;
+    meter.className = 'meter';
+    fill.style.width = disk.percent + '%';
+    meter.appendChild(fill);
+    node.appendChild(meter);
+    return node;
+  }
   function checkingNode(label) {
     var node = document.createElement('span');
     node.className = 'checking';
@@ -307,7 +351,8 @@
       row.classList.toggle('is-queued', c.steps.system === 'queued');
       if (c.steps.system === 'running' && seen.system !== 'running') paint(sysCell, [checkingNode(I18N.step_system)]);
       if (c.steps.system === 'done' && seen.system !== 'done' && c.sys) {
-        paint(sysCell, [badgeNode(c.sys)].concat(c.disk ? [badgeNode(c.disk)] : []));
+        paint(sysCell, [badgeNode(c.sys)]);
+        if (c.disk) paint(row.querySelector('.disk-cell'), [diskNode(c.disk)]);
       }
       seen.system = c.steps.system;
       if (c.steps.app !== 'queued') {

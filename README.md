@@ -111,7 +111,7 @@ The collector reads `/etc/lxc-update-watch.json` (override with `LXC_WATCH_CONFI
 | `github_token` | Optional. Raises the GitHub API rate limit (60 requests/hour without it). |
 | `auto_apps` | `true` by default. `false` disables the automatic helper-script detection. |
 | `apps` | Manual entries, keyed by CTID. They take precedence over the automatic detection (see below). |
-| `backup_storage` | Proxmox storage for the *Back up before ...* options (`pvesm status --content backup` lists them). Without it the option is unavailable. |
+| `backup_storage` | Proxmox storage for the *Backup* options (`pvesm status --content backup` lists them). Without it the option is unavailable. |
 | `upgrade_workers` | Containers upgraded in parallel by the system update button (default 4). |
 | `app_update_workers` | Containers updated in parallel by the application update button (default 2). |
 | `docker_update_workers` | Containers whose Docker stacks are updated in parallel by the Docker update button (default 2). |
@@ -179,21 +179,25 @@ output to the page's console, with one tab per container (waiting, running, ok o
 container in the *All* view. There is no password: anyone who can open the page can start them (see the security
 notes below).
 
+The counters at the top are filters: a click shows only their containers, a second click shows them all again. The
+search box filters by name or number. *Select all* only concerns the rows on screen, but a ticked container that is
+hidden is still updated: the button always gives the total. The containers without an update are folded at the bottom.
+
 If a container concerned has less than 512 MB free on its root file system (at the last check), the page lists it and
 asks for a confirmation first: an upgrade needs room for the downloads and for the new files next to the old ones.
 Other mount points are not checked.
 
 - **Update system** runs `apt-get upgrade` (never `dist-upgrade`) or `apk upgrade` in containers with pending
   packages, in parallel. Services may restart, Docker included. After a successful `apt-get upgrade` the downloaded
-  packages are deleted from the cache (`apt-get clean`). With *Remove unused packages after upgrading system packages*
+  packages are deleted from the cache (`apt-get clean`). With *Remove unused packages (autoremove)*
   (Options menu, off by default, remembered by the browser), the collector then runs `apt-get autoremove` in the
   Debian and Ubuntu containers it has just upgraded, and lists the packages and their versions in the console. apt only
   knows what other packages need: a library used by an application installed without apt (in `/opt`, a Python
   environment…) can be removed. Install it again with `apt-get install <package>` if something stops working.
 - **Update applications** runs the official `tools/pve/update-apps.sh` unattended, one instance per container, for
   containers created by a helper script, or running an add-on, whose application has an update. With `backup_storage` set, the
-  *Back up before updating applications and Docker stacks* option of the Options menu (gear icon, on by default,
-  remembered by the browser) runs a `vzdump` before each update. The *Back up before upgrading system packages*
+  *Backup, for applications and Docker* option of the Options menu (gear icon, on by default,
+  remembered by the browser) runs a `vzdump` before each update. The *Backup, for the system*
   option next to it is off by default: tick it to back up before system updates too. Containers that need a reboot are listed in the console.
   Add-ons (`tools/addon/`) have no `update` command: for them the collector downloads the add-on's script and runs
   it inside the container, answering *Uninstall?* no and *Update?* yes (or `1` in an *Update (1), Uninstall (2)*
@@ -204,9 +208,9 @@ Other mount points are not checked.
   labels on every container it creates), then runs `docker compose pull` and `docker compose up -d` for each one: only
   the services whose image changed are recreated, and volumes are never touched. Containers started another way
   (`docker run`) cannot be recreated safely and are listed as "to update by hand". If a stack fails, nothing is
-  removed. With *Remove old Docker images after updating Docker stacks* (Options menu, on by default) the collector
+  removed. With *Remove old Docker images* (Options menu, on by default) the collector
   then runs `docker image prune -f` once every stack succeeded, which only removes images that no longer have a name
-  and are used by no container (never `-a`, never volumes). *Back up before updating applications and Docker stacks*
+  and are used by no container (never `-a`, never volumes). *Backup, for applications and Docker*
   applies here too. Beware of mobile tags such as `latest` on databases: a new major version can need a migration.
   A version published under a new tag (`1.2.1 → 1.2.2`) is installed too: before pulling, the newest tag of the **same
   major version** is written on the `image:` lines of the compose files (a copy of each file is kept as
@@ -221,7 +225,7 @@ Other mount points are not checked.
   itself every day; the upgrade runs `apt-get update` first (a failing repository is reported in the console but does
   not stop it), then checks again for a kernel. Set `allow_host_upgrade` to `false` in the collector config to remove
   the button. Once it is done, only the host's list is read again (the containers are not checked again).
-- **Snapshots.** With *Take a Proxmox snapshot of each container before updating it* (Options menu, off by default,
+- **Snapshots.** With *Proxmox snapshot* (Options menu, off by default,
   remembered by the browser), every container gets a snapshot named `lxcw_<date>` right before its first update, in
   addition to the `vzdump` backup if that one is ticked too. The last two are kept and the older ones removed; your own
   snapshots are never touched. If the snapshot fails (storage without snapshots, bind mount…), the container is not

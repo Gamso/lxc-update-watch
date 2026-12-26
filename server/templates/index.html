@@ -1,3 +1,8 @@
+{% macro cells(r) %}<span>{{ r.ctid }}</span><span class="name">{{ r.name }}</span>
+<span class="disk-cell">{% if r.disk_view %}{% set d = r.disk_view %}<span class="disk {{ d.kind }}" title="{{ d.title }}">{{ d.text }}<span class="meter"><i style="width:{{ d.percent }}%"></i></span></span>{% endif %}</span>
+<span class="sys-cell"><span class="b {{ r.sys_kind }}">{{ r.sys_text }}</span></span>
+<span class="badges app-cell">{% for text, kind, title in r.app_badges %}<span class="b {{ kind }}" title="{{ title }}">{{ text }}</span>{% endfor %}</span>{% endmacro -%}
+{% macro row_data(r) %}data-ctid="{{ r.ctid }}" data-filters="{{ r.filters|join(' ') }}" data-search="{{ r.ctid }} {{ r.name|lower }}"{% endmacro -%}
 <!doctype html>
 <html lang="{{ lang }}">
 <head>
@@ -24,16 +29,16 @@
 <form method="post" action="/auth/logout"><button type="submit">{{ t('sign_out') }}</button></form></div>
 {% endif %}
 {% if view %}
-<div class="opt-row">
+<fieldset class="opt-group"><legend>{{ t('opt_before') }}</legend>
 {% if view.backup_storage %}<label><input type="checkbox" id="opt-backup" checked> {{ t('opt_backup', storage=view.backup_storage) }}</label>
-</div>
-<div class="opt-row">
 <label><input type="checkbox" id="opt-backup-system"> {{ t('opt_backup_system', storage=view.backup_storage) }}</label>
-{% else %}<span class="sub">{{ t('backup_unavailable')|safe }}</span>{% endif %}
-</div>
-<div class="opt-row"><label><input type="checkbox" id="opt-snapshot"> {{ t('opt_snapshot') }}</label></div>
-<div class="opt-row"><label><input type="checkbox" id="opt-cleanup" checked> {{ t('opt_cleanup') }}</label></div>
-<div class="opt-row"><label><input type="checkbox" id="opt-autoremove"> {{ t('opt_autoremove') }}</label></div>
+{% else %}<p class="sub">{{ t('backup_unavailable')|safe }}</p>{% endif %}
+<label><input type="checkbox" id="opt-snapshot"> {{ t('opt_snapshot') }}</label>
+</fieldset>
+<fieldset class="opt-group"><legend>{{ t('opt_after') }}</legend>
+<label><input type="checkbox" id="opt-cleanup" checked> {{ t('opt_cleanup') }}</label>
+<label><input type="checkbox" id="opt-autoremove"> {{ t('opt_autoremove') }}</label>
+</fieldset>
 {% endif %}
 </dialog>
 {% if not view %}
@@ -86,7 +91,7 @@
 <details id="console-box"{% if view.job_active %} open{% endif %}><summary>{{ t('console') }}</summary>
 {% if view.job_containers %}<div id="console-tabs" class="tabs" role="tablist">
 <button type="button" role="tab" class="on" aria-selected="true" data-ct="">{{ t('tab_all') }}</button>
-{% for c in view.job_containers %}<button type="button" role="tab" aria-selected="false" data-ct="{{ c.ctid }}"><span class="dot waiting"></span>CT {{ c.ctid }}{% if c.name %} {{ c.name }}{% endif %}</button>{% endfor %}
+{% for c in view.job_containers %}<button type="button" role="tab" aria-selected="false" data-ct="{{ c.ctid }}"><span class="dot waiting" aria-hidden="true"></span><span class="sr-only state">{{ t('state_waiting') }}</span>CT {{ c.ctid }}{% if c.name %} {{ c.name }}{% endif %}</button>{% endfor %}
 </div>{% endif %}
 <pre id="console"></pre></details>
 </div>
@@ -95,16 +100,16 @@
 {% if view.disk_full %}<div class="banner">{{ t('disk_full', list=view.disk_full|join(', ')) }}</div>{% endif %}
 {% if view.version_mismatch %}<div class="banner">{{ t('version_mismatch', collector=view.collector_version, server=version) }}</div>{% endif %}
 <div class="metrics">
-<div><small>{{ t('m_pending') }}</small><strong>{{ view.n_pending }} / {{ view.total }}</strong></div>
-<div><small>{{ t('m_packages') }}</small><strong>{{ view.n_packages }}</strong></div>
-<div><small>{{ t('m_apps') }}</small><strong>{{ view.n_apps }}</strong></div>
-<div><small>{{ t('m_untracked') }}</small><strong>{{ view.n_untracked }}</strong></div>
-</div>
+{% for c in view.counters %}<button type="button" data-filter="{{ c.filter }}" aria-pressed="false" title="{{ t('filter_title') }}"><small>{{ c.label }}</small><strong>{{ c.n }}{% if c.total is not none %} / {{ c.total }}{% endif %}</strong></button>
+{% endfor %}</div>
+<label class="sr-only" for="search">{{ t('search') }}</label>
+<input type="search" id="search" placeholder="{{ t('search') }}" autocomplete="off">
+<p class="sub" id="no-match" hidden>{{ t('no_match') }}</p>
 
 {% if view.host_updates %}{% set h = view.host_updates %}
 <h2>{{ t('sec_host') }}</h2>
 {% if h.count %}<details class="row host">
-<summary class="line"><span>PVE</span><span class="name">{{ h.name }}</span>
+<summary class="line"><span>PVE</span><span class="name">{{ h.name }}</span><span></span>
 <span class="sys-cell"><span class="b {{ h.kind }}">{{ h.text }}</span></span>
 <span class="badges">{% for text, kind in h.badges %}<span class="b {{ kind }}" title="{{ text }}">{{ text }}</span>{% endfor %}</span></summary>
 <div class="detail">
@@ -115,23 +120,23 @@
 </div>
 </details>
 {% if not h.kernel and h.allowed %}<div class="host-actions"><button id="act-host" type="button"{% if view.job_active %} disabled{% endif %}>{{ t('btn_upgrade_host', n=h.count) }}</button></div>{% endif %}
-{% else %}<div class="row quiet"><div class="line"><span>PVE</span><span class="name">{{ h.name }}</span>
+{% else %}<div class="row quiet host"><div class="line"><span>PVE</span><span class="name">{{ h.name }}</span><span></span>
 <span class="sys-cell"><span class="b {{ h.kind }}">{{ h.text }}</span></span>
 <span class="badges">{% if h.error %}<span class="b n" title="{{ h.error }}">{{ h.error }}</span>{% endif %}</span></div></div>
 {% endif %}
 {% endif %}
 
 {% if view.pending %}
+<section id="pending">
 <h2>{{ t('sec_pending') }}</h2>
 {% if view.pending|selectattr('actions')|list %}<label class="select-all"><input type="checkbox" id="select-all"{% if view.job_active %} disabled{% endif %}> {{ t('select_all') }}</label>{% endif %}
 {% for r in view.pending %}
-<div class="row pick" data-ctid="{{ r.ctid }}" data-actions="{{ r.actions|join(' ') }}" data-low="{{ r.low }}">
+<div class="row pick" {{ row_data(r) }} data-actions="{{ r.actions|join(' ') }}" data-low="{{ r.low }}">
 {% if r.actions %}<input type="checkbox" class="ct-box" checked aria-label="{{ t('select_ct', ctid=r.ctid, name=r.name) }}"{% if view.job_active %} disabled{% endif %}>{% else %}<span></span>{% endif %}
 <details>
-<summary class="line"><span>{{ r.ctid }}</span><span class="name">{{ r.name }}</span>
-<span class="sys-cell"><span class="b {{ r.sys_kind }}">{{ r.sys_text }}</span>{% if r.disk_badge %}<span class="b {{ r.disk_badge[1] }}" title="{{ r.disk_badge[2] }}">{{ r.disk_badge[0] }}</span>{% endif %}</span>
-<span class="badges app-cell">{% for text, kind, title in r.app_badges %}<span class="b {{ kind }}" title="{{ title }}">{{ text }}</span>{% endfor %}</span></summary>
+<summary class="line">{{ cells(r) }}</summary>
 <div class="detail">
+{% if r.disk_view %}{{ r.disk_view.title }}<br>{% endif %}
 {% for p in r.packages[:15] %}{{ p }}<br>{% endfor %}
 {% if r.packages|length > 15 %}{{ t('d_more', n=r.packages|length - 15) }}<br>{% endif %}
 {% if r.docker_rebuilt %}<br>{{ t('d_docker_newer') }}<br>
@@ -149,15 +154,17 @@
 {% if r.actions %}<button type="button" class="ct-run" title="{{ t('update_row_title', ctid=r.ctid, name=r.name) }}" disabled>{{ t('update_row') }}</button>{% endif %}
 </div>
 {% endfor %}
+</section>
 {% endif %}
 
 {% if view.others %}
-<h2>{{ t('sec_others') }}</h2>
+<details id="others"><summary>{{ t('sec_others') }} (<span id="others-n">{{ view.others|length }}</span>)</summary>
 {% for r in view.others %}
-<div class="row quiet" data-ctid="{{ r.ctid }}"><div class="line"><span>{{ r.ctid }}</span><span class="name">{{ r.name }}</span>
-<span class="sys-cell"><span class="b {{ r.sys_kind }}">{{ r.sys_text }}</span>{% if r.disk_badge %}<span class="b {{ r.disk_badge[1] }}" title="{{ r.disk_badge[2] }}">{{ r.disk_badge[0] }}</span>{% endif %}</span>
-<span class="badges app-cell">{% for text, kind, title in r.app_badges %}<span class="b {{ kind }}" title="{{ title }}">{{ text }}</span>{% endfor %}</span></div></div>
+<div class="row quiet pick" {{ row_data(r) }}><span></span>
+{% if r.disk_view %}<details><summary class="line">{{ cells(r) }}</summary><div class="detail">{{ r.disk_view.title }}</div></details>
+{% else %}<div class="line">{{ cells(r) }}</div>{% endif %}</div>
 {% endfor %}
+</details>
 {% endif %}
 {% endif %}
 <footer class="sub">lxc-update-watch v{{ version }}{% if view and view.collector_version %} · collector v{{ view.collector_version }}{% endif %}</footer>
