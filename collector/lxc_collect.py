@@ -160,6 +160,23 @@ def os_updates(ctid):
     return osid, None, []
 
 
+# ---------------------------------------------------------------- disk space
+
+# Read from the end of the line: the file system name can be empty or hold spaces.
+DF_RE = re.compile(r"(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%\s+/$")
+
+
+def disk_usage(ctid):
+    """Root file system of a container: {"size", "free" (bytes), "percent" (used)}, or None if df cannot tell.
+    Other mount points are not looked at."""
+    code, out = pct_exec(ctid, "df -Pk /", timeout=30)
+    match = DF_RE.search(out) if code == 0 else None
+    if not match:
+        return None
+    size, _, free, percent = map(int, match.groups())
+    return {"size": size * 1024, "free": free * 1024, "percent": percent}
+
+
 # ---------------------------------------------------------------- versions
 
 def parse_version(text, pattern=None):
@@ -695,8 +712,9 @@ def collect_one(entry, config, cache, progress=None):
     ct["os"], ct["os_updates"], ct["packages"] = os_updates(ctid)
     rc, _ = pct_exec(ctid, "test -f /usr/bin/update")
     ct["helper_script"] = rc == 0
+    ct["disk"] = disk_usage(ctid)
     report_step(progress, ctid, "system", "done",
-                {k: ct[k] for k in ("os", "os_updates", "packages", "helper_script")})
+                {k: ct[k] for k in ("os", "os_updates", "packages", "helper_script", "disk")})
 
     report_step(progress, ctid, "app", "running")
     app_cfg = config.get("apps", {}).get(ctid)

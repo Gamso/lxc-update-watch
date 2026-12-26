@@ -96,10 +96,28 @@
     };
     boxes.forEach(function (b) { b.addEventListener('change', refreshPicker); });
     document.addEventListener('click', function (e) { if (!picker.contains(e.target)) picker.open = false; });
+    var lowDialog = document.getElementById('low-dialog');
+    lowDialog.addEventListener('close', function () { if (lowDialog.returnValue === 'run') start(); });
     run.addEventListener('click', function () {
       var list = chosen();
       if (!list.length) return;
+      var low = [];   // containers with little space left, once each even if several updates are ticked
+      list.forEach(function (b) {
+        (b.dataset.low ? b.dataset.low.split('|') : []).forEach(function (ct) { if (low.indexOf(ct) < 0) low.push(ct); });
+      });
       picker.open = false;
+      if (!low.length) return start();
+      document.getElementById('low-list').replaceChildren.apply(document.getElementById('low-list'), low.map(function (ct) {
+        var item = document.createElement('li');
+        item.textContent = ct;
+        return item;
+      }));
+      lowDialog.returnValue = '';   // closed with Escape: nothing starts
+      lowDialog.showModal();
+    });
+    var start = function () {
+      var list = chosen();
+      if (!list.length) return;
       var values = list.map(function (b) { return b.value; });
       var backupApps = !!(backup && backup.checked) && values.some(function (v) { return v !== 'upgrade_os'; });
       var backupOs = !!(backupSystem && backupSystem.checked) && values.indexOf('upgrade_os') >= 0;
@@ -107,7 +125,7 @@
       var withAutoremove = !!(autoremove && autoremove.checked) && values.indexOf('upgrade_os') >= 0;
       act(values.length === 1 ? values[0] : values, { backup_apps: backupApps, backup_system: backupOs, cleanup: withCleanup,
         autoremove: withAutoremove });
-    });
+    };
     refreshPicker();
   }
 
@@ -239,7 +257,9 @@
       var seen = rowSeen[ctid] || (rowSeen[ctid] = {});
       row.classList.toggle('is-queued', c.steps.system === 'queued');
       if (c.steps.system === 'running' && seen.system !== 'running') paint(sysCell, [checkingNode(I18N.step_system)]);
-      if (c.steps.system === 'done' && seen.system !== 'done' && c.sys) paint(sysCell, [badgeNode(c.sys)]);
+      if (c.steps.system === 'done' && seen.system !== 'done' && c.sys) {
+        paint(sysCell, [badgeNode(c.sys)].concat(c.disk ? [badgeNode(c.disk)] : []));
+      }
       seen.system = c.steps.system;
       if (c.steps.app !== 'queued') {
         var appKey = c.steps.app + '/' + c.steps.docker + '/' + JSON.stringify(c.apps || []);

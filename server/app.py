@@ -35,6 +35,8 @@ PROGRESS_MAX_AGE_S = 600       # a collection that sent nothing for this long is
 CHECK_STEPS = ("system", "app", "docker")
 JOB_MAX_AGE_H = 3
 STALE_HOURS = 36
+DISK_WARNING, DISK_CRITICAL = 85, 90      # percent used
+LOW_SPACE_BYTES = 512 * 1024 ** 2         # with less free space, the page asks for a confirmation before an update
 UPGRADABLE_OS = ("debian", "ubuntu", "alpine")
 LANG_COOKIE_MAX_AGE = 365 * 24 * 3600
 
@@ -258,6 +260,37 @@ def system_badge(ct, tr):
     return tr.plural("b_packages", n), "w"
 
 
+def disk_of(ct):
+    """The disk usage of a running container, or None (stopped, not read, or a report from an older collector)."""
+    disk = ct.get("disk")
+    if ct["status"] != "running" or not isinstance(disk, dict):
+        return None
+    return disk if all(isinstance(disk.get(k), int) for k in ("size", "free", "percent")) else None
+
+
+def size_text(size, tr):
+    mega = size / 1024 ** 2
+    return tr("size_gb", n=f"{mega / 1024:.1f}") if mega >= 1024 else tr("size_mb", n=int(mega))
+
+
+def disk_badge(ct, tr):
+    """(text, kind, title) of the disk usage of a container, or None."""
+    disk = disk_of(ct)
+    if not disk:
+        return None
+    kind = "e" if disk["percent"] >= DISK_CRITICAL else "w" if disk["percent"] >= DISK_WARNING else "n"
+    title = tr("disk_free", free=size_text(disk["free"], tr), size=size_text(disk["size"], tr))
+    return tr("b_disk", n=disk["percent"]), kind, title
+
+
+def update_target(ct, tr):
+    """A container of the update menu; `low` is set when it has little space left for the update."""
+    disk = disk_of(ct)
+    low = disk is not None and disk["free"] < LOW_SPACE_BYTES
+    return {"ctid": ct["ctid"], "name": ct["name"],
+            "low": f"CT {ct['ctid']} {ct['name']} ({size_text(disk['free'], tr)})" if low else ""}
+
+
 def remote_images(ct):
     """The Docker images of a container that come from a registry (not built locally)."""
     return [i for i in ct.get("docker") or [] if not i.get("local")]
@@ -359,7 +392,7 @@ def build_view(state, tr):
             **ct,
             "packages": ct.get("packages") or [],
             "sys_text": sys_text, "sys_kind": sys_kind,
-            "app_badges": app_badges(ct, tr),
+            "app_badges": app_badges(ct, tr), "disk_badge": disk_badge(ct, tr),
             "pending": sys_pending or app_pending or bool(docker_pending),
             "sys_pending": sys_pending, "app_pending": app_pending,
             "docker_pending": docker_pending,
@@ -383,9 +416,12 @@ def build_view(state, tr):
         "stale": age_h > STALE_HOURS,
         "stale_hours": STALE_HOURS,
         "refreshing": refresh_requested_at() is not None,
-        "upgradable": [{"ctid": ct["ctid"], "name": ct["name"]} for ct in upgradable_containers(state)],
-        "app_updatable": [{"ctid": ct["ctid"], "name": ct["name"]} for ct in app_updatable_containers(state)],
-        "docker_updatable": [{"ctid": ct["ctid"], "name": ct["name"]} for ct in docker_updatable_containers(state)],
+        "upgradable": [update_target(ct, tr) for ct in upgradable_containers(state)],
+        "app_updatable": [update_target(ct, tr) for ct in app_updatable_containers(state)],
+        "docker_updatable": [update_target(ct, tr) for ct in docker_updatable_containers(state)],
+        "disk_full": [f"CT {r['ctid']} {r['name']} ({r['disk']['percent']}%)" for r in
+                      sorted((r for r in rows if r["disk_badge"] and r["disk_badge"][1] != "n"),
+                             key=lambda r: -r["disk"]["percent"])],
         "backup_storage": state.get("backup_storage"),
         "job": job,
         "job_title": job_title(job, tr),
@@ -616,6 +652,9 @@ def api_progress_get():
             if steps["system"] == "done":
                 text, kind = system_badge(ct, tr)
                 item["sys"] = {"text": text, "kind": kind}
+                disk = disk_badge(ct, tr)
+                if disk:
+                    item["disk"] = dict(zip(("text", "kind", "title"), disk, strict=True))
             if steps["app"] == "done":
                 item["apps"] = [{"text": text, "kind": kind, "title": title}
                                 for text, kind, title in app_badges(ct, tr, final=steps["docker"] == "done")]

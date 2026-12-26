@@ -1,7 +1,7 @@
 :root{--bg:#f6f6f4;--card:#fff;--line:#e2e2dd;--fg:#1c1c1a;--muted:#6b6b66;
---w-bg:#fbeed0;--w-fg:#7a4a06;--s-bg:#dff2e1;--s-fg:#1f6b2e;--n-bg:#ececE8;--n-fg:#55554f}
+--w-bg:#fbeed0;--w-fg:#7a4a06;--s-bg:#dff2e1;--s-fg:#1f6b2e;--n-bg:#ececE8;--n-fg:#55554f;--e-bg:#fadcd9;--e-fg:#8c1d18}
 @media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#1f1f1d;--line:#34342f;--fg:#ececE8;--muted:#9a9a93;
---w-bg:#4a3510;--w-fg:#f6cf80;--s-bg:#17361d;--s-fg:#8fd69c;--n-bg:#2b2b28;--n-fg:#b5b5ad}}
+--w-bg:#4a3510;--w-fg:#f6cf80;--s-bg:#17361d;--s-fg:#8fd69c;--n-bg:#2b2b28;--n-fg:#b5b5ad;--e-bg:#4d1d1a;--e-fg:#f5a9a3}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
 main{max-width:900px;margin:0 auto;padding:24px 16px}
@@ -29,6 +29,8 @@ footer{margin-top:28px;text-align:center}
 .picker label:hover{background:var(--bg)}.picker label.off{color:var(--muted);cursor:default}
 .picker[inert]{opacity:.55}
 dialog{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;padding:18px;width:min(340px,90vw)}
+#low-list{margin:10px 0 16px;padding-left:20px;font-size:14px}
+.dlg-actions{display:flex;justify-content:flex-end;gap:8px}
 dialog::backdrop{background:rgba(0,0,0,.5)}
 dialog label{display:block;font-size:14px;margin-bottom:8px}
 dialog input:not([type=checkbox]){width:100%;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
@@ -68,7 +70,8 @@ summary.line::-webkit-details-marker{display:none}
 .quiet .name{font-weight:400}
 .badges{display:flex;flex-direction:column;gap:4px;align-items:flex-start;min-width:0}
 .b{display:inline-block;font-size:12px;padding:2px 8px;border-radius:8px;max-width:100%;overflow-wrap:anywhere}
-.b.w{background:var(--w-bg);color:var(--w-fg)}.b.s{background:var(--s-bg);color:var(--s-fg)}.b.n{background:var(--n-bg);color:var(--n-fg)}
+.b.w{background:var(--w-bg);color:var(--w-fg)}.b.s{background:var(--s-bg);color:var(--s-fg)}.b.n{background:var(--n-bg);color:var(--n-fg)}.b.e{background:var(--e-bg);color:var(--e-fg)}
+.sys-cell{display:flex;flex-direction:column;gap:4px;align-items:flex-start;min-width:0}
 .detail{padding:2px 14px 12px 72px;font:13px/1.6 ui-monospace,monospace;color:var(--muted)}
 .detail code{color:var(--fg)}
 #progress{margin:-8px 0 16px}

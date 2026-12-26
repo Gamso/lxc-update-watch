@@ -59,12 +59,17 @@
 <summary id="act-summary">{{ t('update_choose') }}</summary>
 <div class="menu">
 {% for action, key, label, items in [('upgrade_os', 'btn_upgrade_os', 'chain_upgrade_os', view.upgradable), ('update_apps', 'btn_update_apps', 'chain_update_apps', view.app_updatable), ('update_docker', 'btn_update_docker', 'chain_update_docker', view.docker_updatable)] %}
-<label{% if not items %} class="off"{% endif %}><input type="checkbox" value="{{ action }}" data-label="{{ t(label) }}" data-names="{{ items|map(attribute='name')|join(', ') }}"{% if not items %} disabled{% endif %}> {{ t(key, n=items|length) }}</label>
+<label{% if not items %} class="off"{% endif %}><input type="checkbox" value="{{ action }}" data-label="{{ t(label) }}" data-names="{{ items|map(attribute='name')|join(', ') }}" data-low="{{ items|map(attribute='low')|select|join('|') }}"{% if not items %} disabled{% endif %}> {{ t(key, n=items|length) }}</label>
 {% endfor %}
 </div>
 </details>
 <button id="act-run" type="button" disabled>{{ t('update_run') }}</button>
 </div>
+<dialog id="low-dialog" aria-labelledby="low-title">
+<strong id="low-title">{{ t('low_space') }}</strong>
+<ul id="low-list"></ul>
+<form method="dialog" class="dlg-actions"><button value="cancel" autofocus>{{ t('cancel') }}</button><button value="run">{{ t('low_space_run') }}</button></form>
+</dialog>
 {% if view.job %}
 {% set j = view.job %}
 <div class="job">
@@ -88,6 +93,7 @@
 </div>
 {% endif %}
 {% if view.stale %}<div class="banner">{{ t('stale', hours=view.stale_hours) }}</div>{% endif %}
+{% if view.disk_full %}<div class="banner">{{ t('disk_full', list=view.disk_full|join(', ')) }}</div>{% endif %}
 {% if view.version_mismatch %}<div class="banner">{{ t('version_mismatch', collector=view.collector_version, server=version) }}</div>{% endif %}
 <div class="metrics">
 <div><small>{{ t('m_pending') }}</small><strong>{{ view.n_pending }} / {{ view.total }}</strong></div>
@@ -121,7 +127,7 @@
 {% for r in view.pending %}
 <details class="row" data-ctid="{{ r.ctid }}">
 <summary class="line"><span>{{ r.ctid }}</span><span class="name">{{ r.name }}</span>
-<span class="sys-cell"><span class="b {{ r.sys_kind }}">{{ r.sys_text }}</span></span>
+<span class="sys-cell"><span class="b {{ r.sys_kind }}">{{ r.sys_text }}</span>{% if r.disk_badge %}<span class="b {{ r.disk_badge[1] }}" title="{{ r.disk_badge[2] }}">{{ r.disk_badge[0] }}</span>{% endif %}</span>
 <span class="badges app-cell">{% for text, kind, title in r.app_badges %}<span class="b {{ kind }}" title="{{ title }}">{{ text }}</span>{% endfor %}</span></summary>
 <div class="detail">
 {% for p in r.packages[:15] %}{{ p }}<br>{% endfor %}
@@ -145,7 +151,7 @@
 <h2>{{ t('sec_others') }}</h2>
 {% for r in view.others %}
 <div class="row quiet" data-ctid="{{ r.ctid }}"><div class="line"><span>{{ r.ctid }}</span><span class="name">{{ r.name }}</span>
-<span class="sys-cell"><span class="b {{ r.sys_kind }}">{{ r.sys_text }}</span></span>
+<span class="sys-cell"><span class="b {{ r.sys_kind }}">{{ r.sys_text }}</span>{% if r.disk_badge %}<span class="b {{ r.disk_badge[1] }}" title="{{ r.disk_badge[2] }}">{{ r.disk_badge[0] }}</span>{% endif %}</span>
 <span class="badges app-cell">{% for text, kind, title in r.app_badges %}<span class="b {{ kind }}" title="{{ title }}">{{ text }}</span>{% endfor %}</span></div></div>
 {% endfor %}
 {% endif %}
