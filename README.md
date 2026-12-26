@@ -171,8 +171,10 @@ Only needed for what the automatic detection does not cover.
 
 ## Updates
 
-The *Choose updates* menu (top left of the page) lists the three updates below with the number of containers
-concerned; tick one or several, then press *Run*. A click records a request on the service; the host's timer picks it up within a minute, runs it and streams the
+The three boxes at the top say **what** to install (system, applications, Docker stacks, each with the number of
+containers concerned; the browser remembers them), and the box of each row says **where**. Every container is ticked by
+default: untick those to leave aside, or use *Select all*. The *Update n containers* button starts them together, and
+the *Update* button of a row updates that container alone, with the types ticked at the top. A click records a request on the service; the host's timer picks it up within a minute, runs it and streams the
 output to the page's console, with one tab per container (waiting, running, ok or failed) and a color per
 container in the *All* view. There is no password: anyone who can open the page can start them (see the security
 notes below).

@@ -93,8 +93,8 @@ def test_a_newer_tag_of_the_same_major_version_can_be_updated(web, token_headers
     post_report(web, token_headers, sample_report)
     page = web.get("/").get_data(as_text=True)
     assert "kresus_docker 1.2.1 → 1.2.2" in page and "writes the new tag in the compose file" in page
-    assert '<details class="row" data-ctid="101">' in page      # listed with the pending updates
-    assert "Update Docker stacks (1)" in page
+    assert '<div class="row pick" data-ctid="101"' in page      # listed with the pending updates
+    assert "Docker stacks (1)" in page
 
 
 def test_a_new_major_version_is_shown_but_left_to_the_user(web, token_headers, sample_report):
@@ -105,10 +105,10 @@ def test_a_new_major_version_is_shown_but_left_to_the_user(web, token_headers, s
     page = web.get("/").get_data(as_text=True)
     assert "postgres:16 → 17 (new major version: change the tag by hand)" in page
     assert "ghcr.io/o/app:1.2.1 → 2.0.0 (the update moves to 1.4.0" in page
-    assert "Update Docker stacks (1)" in page                    # thanks to 1.4.0 only
+    assert "Docker stacks (1)" in page                    # thanks to 1.4.0 only
     sample_report["containers"][1]["docker"].pop()
     post_report(web, token_headers, sample_report)
-    assert "Update Docker stacks (0)" in web.get("/").get_data(as_text=True)
+    assert "Docker stacks (0)" in web.get("/").get_data(as_text=True)
 
 
 def test_versions_are_shown_and_a_mismatch_is_flagged(web, token_headers, sample_report):
@@ -392,7 +392,7 @@ def test_page_has_no_password_prompt(web, token_headers, sample_report):
     post_report(web, token_headers, sample_report)
     page = web.get("/").get_data(as_text=True)
     assert "pw-dialog" not in page and "X-Admin-Password" not in page and "lxcw_pw" not in page
-    assert all(f'id="{button}"' in page for button in ("act-picker", "act-run")) and 'id="msg"' in page
+    assert all(f'id="{button}"' in page for button in ("act-types", "act-run")) and 'id="msg"' in page
 
 
 def test_actions_only_accept_a_json_body(web, token_headers, sample_report):
@@ -471,28 +471,75 @@ def test_docker_update_needs_something_to_update_and_a_storage_for_backups(web, 
 def test_page_offers_the_docker_update(web, token_headers, sample_report):
     post_report(web, token_headers, sample_report)
     page = web.get("/").get_data(as_text=True)
-    assert 'value="update_docker"' in page and "Update Docker stacks (1)" in page and 'data-names="paperless"' in page
+    assert 'value="update_docker"' in page and "Docker stacks (1)" in page and 'data-actions="update_docker"' in page
     assert 'id="opt-cleanup"' in page and "Remove old Docker images after updating Docker stacks" in page
     web.post("/api/actions", json={"action": "update_docker", "backup": True})
     assert "Docker stack update (with backup)" in web.get("/").get_data(as_text=True)
     web.get("/?lang=fr")
-    assert "Mettre à jour les piles Docker" in web.get("/").get_data(as_text=True)
+    assert "Piles Docker (1)" in web.get("/").get_data(as_text=True)
 
 
-def update_select(web):
+def update_types(web):
     page = web.get("/").get_data(as_text=True)
-    start = page.index('id="act-picker"')
-    return page[start:page.index("</details>", start)]
+    start = page.index('id="act-types"')
+    return page[start:page.index("</fieldset>", start)]
 
 
-def test_update_drop_down_lists_the_three_actions_and_disables_empty_ones(web, token_headers, sample_report):
+def test_the_three_types_of_update_are_listed_and_the_empty_ones_disabled(web, token_headers, sample_report):
     post_report(web, token_headers, sample_report)
-    select = update_select(web)
-    assert [f'value="{a}"' in select for a in ("upgrade_os", "update_apps", "update_docker")] == [True] * 3
-    assert select.count('type="checkbox"') == 3
+    types = update_types(web)
+    assert [f'value="{a}"' in types for a in ("upgrade_os", "update_apps", "update_docker")] == [True] * 3
+    assert types.count('type="checkbox"') == 3
     sample_report["containers"] = [c for c in sample_report["containers"] if c.get("status") != "running"]
     post_report(web, token_headers, sample_report)
-    assert update_select(web).count(" disabled>") == 3
+    assert update_types(web).count(" disabled>") == 3
+
+
+# ---------------------------------------------------------------- choice of the containers
+
+def row_of(web, ctid):
+    page = web.get("/", headers={"Accept-Language": "en"}).get_data(as_text=True)
+    start = page.index(f'data-ctid="{ctid}"')
+    return page[start:page.index("</details>", start) + 200]
+
+
+def test_each_updatable_container_has_a_box_and_a_button(web, token_headers, sample_report):
+    post_report(web, token_headers, sample_report)
+    page = web.get("/", headers={"Accept-Language": "en"}).get_data(as_text=True)
+    assert page.count('class="ct-box" checked') == 3 and page.count('class="ct-run"') == 3 and 'id="select-all"' in page
+    row = row_of(web, 100)
+    assert 'data-actions="upgrade_os update_apps"' in row and 'aria-label="Select CT 100 vaultwarden"' in row
+
+
+def test_a_container_no_button_can_update_has_no_box(web, token_headers, sample_report):
+    sample_report["containers"] = [{"ctid": 7, "name": "manual", "status": "running", "os": "debian", "os_updates": 0,
+                                    "app": {"name": "X", "installed": "1.0", "latest": "1.1", "update": True}}]
+    post_report(web, token_headers, sample_report)
+    page = web.get("/").get_data(as_text=True)
+    assert 'data-ctid="7" data-actions=""' in page
+    assert "ct-box" not in page and 'class="ct-run"' not in page and 'id="select-all"' not in page
+
+
+def test_only_the_chosen_containers_are_updated(web, token_headers, sample_report):
+    import app as web_app
+    post_report(web, token_headers, sample_report)
+    job = web.post("/api/actions", json={"action": "upgrade_os", "ctids": [102]}).get_json()
+    assert job["ctids"] == [102]
+    web_app.JOB_FILE.unlink()
+    job = web.post("/api/actions", json={"actions": ["upgrade_os", "update_docker"], "ctids": [100, 101]}).get_json()
+    assert job["targets"] == {"upgrade_os": [100], "update_docker": [101]} and job["ctids"] == [100, 101]
+    web_app.JOB_FILE.unlink()
+    job = web.post("/api/actions", json={"actions": ["upgrade_os", "update_docker"], "ctids": [102]}).get_json()
+    assert job["action"] == "upgrade_os" and job["ctids"] == [102]    # nothing to do for Docker there
+
+
+def test_a_choice_that_matches_nothing_or_is_invalid_starts_nothing(web, token_headers, sample_report):
+    post_report(web, token_headers, sample_report)
+    for ctids, code in (([], "no_containers"), ([103, 999], "no_containers"), ("102", "invalid_containers"),
+                        (["102"], "invalid_containers"), ([True], "invalid_containers")):
+        response = web.post("/api/actions", json={"action": "upgrade_os", "ctids": ctids})
+        assert response.status_code == 400 and response.get_json()["code"] == code, ctids
+    assert web.get("/api/status").get_json()["job"] is None
 
 
 # ---------------------------------------------------------------- several updates in one request
@@ -545,7 +592,7 @@ def test_invalid_lists_of_actions_are_refused(web, token_headers, sample_report)
 def test_page_lets_you_tick_several_updates(web, token_headers, sample_report):
     post_report(web, token_headers, sample_report)
     page = web.get("/").get_data(as_text=True)
-    assert 'id="act-picker"' in page and "Choose updates" in page and 'id="act-run"' in page
+    assert 'id="act-types"' in page and 'id="act-run"' in page
     script = web.get("/static/app.js").get_data(as_text=True)
     assert "actions: action" in script and "window.confirm" not in script
 
@@ -767,12 +814,11 @@ def test_disk_usage_is_shown_with_a_warning_when_almost_full(web, token_headers,
     assert "Disk almost full: CT 102 alpine-box (100%), CT 101 paperless (85%)<" in page and "Disk 99%" not in page
 
 
-def test_the_update_menu_marks_the_containers_with_little_space(web, token_headers, sample_report):
+def test_the_rows_of_the_containers_with_little_space_are_marked(web, token_headers, sample_report):
     sample_report["containers"][0]["disk"] = disk(43, 2280)
     sample_report["containers"][2]["disk"] = disk(92, 319)
     post_report(web, token_headers, sample_report)
-    menu = update_select(web)
-    assert menu.count("CT 102 alpine-box (319 MB)") == 1 and "CT 100" not in menu
+    assert 'data-low="CT 102 alpine-box (319 MB)"' in row_of(web, 102) and 'data-low=""' in row_of(web, 100)
     assert '<dialog id="low-dialog"' in web.get("/").get_data(as_text=True)
 
 
