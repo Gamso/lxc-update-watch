@@ -7,7 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- *Remove unused packages after upgrading system packages* option (Options menu, off by default): runs
+- *Remove unused packages (autoremove)* option (Options menu, off by default): runs
   `apt-get autoremove` in Debian and Ubuntu containers after a successful *Update system*. The console lists the
   packages and their versions first; a failed removal is reported without making the update a failure.
 - A failed update says why: a full disk, a locked package manager, an interrupted installation, a conflict between
@@ -19,14 +19,20 @@ All notable changes to this project are documented here. The format follows
   512 MB free.
 - `notify_url` collector option (with `notify_format` and `notify_token`): a message listing the failed updates is sent
   to ntfy, Gotify, a Home Assistant webhook… when a job ends with failures.
-- *Take a Proxmox snapshot of each container before updating it* option (Options menu, off by default): faster than a
+- *Proxmox snapshot* option (Options menu, off by default): faster than a
   `vzdump` backup. The last two snapshots taken this way are kept; if the snapshot fails, the container is not updated.
 - Choice of the containers to update: a box on each row (all ticked by default, with *Select all*), and an *Update*
   button to update one container alone. `POST /api/actions` accepts the list as `ctids`.
+- Search by name or number, and counters that filter the list (to update, system, applications, disk almost full).
 
 ### Changed
 - The types of update (system, applications, Docker stacks) are three boxes instead of a drop-down menu, and the
   browser remembers them. The button says how many containers it will update.
+- More compact list: one line per container, the disk usage as a thin bar, and the containers without an update folded.
+- The counters give a number of containers. *Untracked* gives way to *Disk almost full*.
+- Options menu: shorter labels, grouped into *Before each update* and *After a successful update*.
+- The console tabs show the state of each container with a sign (✓, ✗, ●, …) and in words for screen readers, not only
+  with a color.
 - *Update system* empties the apt package cache (`apt-get clean`) of Debian and Ubuntu containers after a successful
   upgrade: the downloaded packages used to pile up and could fill a small disk. No installed
   package is touched, and a failed clean does not make the update a failure.

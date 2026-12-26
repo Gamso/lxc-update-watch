@@ -1,4 +1,5 @@
 import json
+import re
 
 
 def post_report(web, token_headers, report):
@@ -43,9 +44,9 @@ def test_report_is_stored_and_served(web, token_headers, sample_report):
 def test_page_defaults_to_english_and_follows_the_browser(web, token_headers, sample_report):
     post_report(web, token_headers, sample_report)
     english = web.get("/").get_data(as_text=True)
-    assert '<html lang="en">' in english and "Check now" in english and "System packages" in english
+    assert '<html lang="en">' in english and "Check now" in english and "Applications (1)" in english and "System (2)" in english
     french = web.get("/", headers={"Accept-Language": "fr-FR,fr;q=0.9"}).get_data(as_text=True)
-    assert '<html lang="fr">' in french and "Vérifier maintenant" in french and "Paquets système" in french
+    assert '<html lang="fr">' in french and "Vérifier maintenant" in french and "Système (2)" in french
 
 
 def test_language_selector_lists_every_language(web, token_headers, sample_report):
@@ -352,9 +353,9 @@ def test_options_menu_holds_the_language_and_the_backup_choice(web, token_header
     dialog = page[page.index('<dialog id="options-dialog"'):]
     dialog = dialog[:dialog.index("</dialog>")]
     assert '<select id="lang-select"' in dialog and "Language" in dialog
-    assert 'id="opt-backup"' in dialog and "Back up before updating applications and Docker stacks (backup)" in dialog
+    assert 'id="opt-backup"' in dialog and "Backup, for applications and Docker (backup)" in dialog
     assert 'id="opt-backup"' not in page.replace(dialog, "")                   # nowhere else on the page
-    assert 'id="opt-backup-system"' in dialog and "Back up before upgrading system packages (backup)" in dialog
+    assert 'id="opt-backup-system"' in dialog and "Backup, for the system (backup)" in dialog
     assert 'id="opt-backup" checked' in dialog and 'id="opt-backup-system" checked' not in dialog   # system: off by default
 
 
@@ -447,7 +448,7 @@ def test_autoremove_is_off_by_default_and_only_applies_to_system_updates(web, to
     import app as web_app
     post_report(web, token_headers, sample_report)
     page = web.get("/").get_data(as_text=True)
-    assert 'id="opt-autoremove">' in page and "Remove unused packages after upgrading system packages" in page
+    assert 'id="opt-autoremove">' in page and "Remove unused packages (autoremove)" in page
     for body, expected in (({"action": "upgrade_os"}, False),
                            ({"action": "upgrade_os", "autoremove": True}, True),
                            ({"action": "update_docker", "autoremove": True}, False),
@@ -472,7 +473,7 @@ def test_page_offers_the_docker_update(web, token_headers, sample_report):
     post_report(web, token_headers, sample_report)
     page = web.get("/").get_data(as_text=True)
     assert 'value="update_docker"' in page and "Docker stacks (1)" in page and 'data-actions="update_docker"' in page
-    assert 'id="opt-cleanup"' in page and "Remove old Docker images after updating Docker stacks" in page
+    assert 'id="opt-cleanup"' in page and "Remove old Docker images" in page
     web.post("/api/actions", json={"action": "update_docker", "backup": True})
     assert "Docker stack update (with backup)" in web.get("/").get_data(as_text=True)
     web.get("/?lang=fr")
@@ -516,7 +517,7 @@ def test_a_container_no_button_can_update_has_no_box(web, token_headers, sample_
                                     "app": {"name": "X", "installed": "1.0", "latest": "1.1", "update": True}}]
     post_report(web, token_headers, sample_report)
     page = web.get("/").get_data(as_text=True)
-    assert 'data-ctid="7" data-actions=""' in page
+    assert 'data-search="7 manual" data-actions=""' in page
     assert "ct-box" not in page and 'class="ct-run"' not in page and 'id="select-all"' not in page
 
 
@@ -780,13 +781,42 @@ def test_the_check_time_is_marked_for_the_browser_time_zone(web, token_headers, 
     assert '"date_fmt": "%Y-%m-%d %H:%M"' in page    # the browser formats it like the server
 
 
+# ---------------------------------------------------------------- counters and search
+
+def test_the_counters_and_the_rows_agree(web, token_headers, sample_report):
+    sample_report["containers"][2]["disk"] = {"size": 4096 ** 3, "free": 10, "percent": 99}
+    sample_report["containers"].append({"ctid": 104, "name": "Full", "status": "running", "os": "debian", "os_updates": 0,
+                                        "disk": {"size": 4096 ** 3, "free": 10, "percent": 90}})
+    post_report(web, token_headers, sample_report)
+    page = web.get("/", headers={"Accept-Language": "en"}).get_data(as_text=True)
+    filters = dict(re.findall(r'data-ctid="(\d+)" data-filters="([^"]*)"', page))
+    assert filters == {"100": "pending system apps", "101": "pending apps", "102": "pending system disk", "103": "", "104": "disk"}
+    counters = dict(re.findall(r'data-filter="(\w+)".*?<strong>(.*?)</strong>', page))
+    assert counters == {"pending": "3 / 4", "system": "2", "apps": "2", "disk": "2"}
+    assert 'data-search="104 full"' in page and 'id="search"' in page
+
+
+def test_the_containers_without_an_update_are_folded(web, token_headers, sample_report):
+    post_report(web, token_headers, sample_report)
+    page = web.get("/").get_data(as_text=True)
+    assert '<details id="others">' in page and '<span id="others-n">1</span>' in page
+    assert page.index('<details id="others">') < page.index('data-ctid="103"')
+
+
+def test_the_console_tabs_say_their_state_in_words(web, token_headers, sample_report):
+    post_report(web, token_headers, sample_report)
+    web.post("/api/actions", json={"action": "upgrade_os"})
+    page = web.get("/", headers={"Accept-Language": "en"}).get_data(as_text=True)
+    assert page.count('<span class="sr-only state">waiting</span>') == 2 and '"state_failed": "failed"' in page
+
+
 # ---------------------------------------------------------------- snapshot option
 
 def test_the_snapshot_option_is_off_by_default_and_applies_to_every_update(web, token_headers, sample_report):
     import app as web_app
     post_report(web, token_headers, sample_report)
     page = web.get("/", headers={"Accept-Language": "en"}).get_data(as_text=True)
-    assert 'id="opt-snapshot">' in page and "Take a Proxmox snapshot" in page
+    assert 'id="opt-snapshot">' in page and "Proxmox snapshot (the last 2 are kept)" in page
     for action in ("upgrade_os", "update_apps", "update_docker"):
         for body, expected in (({}, False), ({"snapshot": True}, True), ({"snapshot": "yes"}, False)):
             web_app.JOB_FILE.unlink(missing_ok=True)
@@ -808,9 +838,10 @@ def test_disk_usage_is_shown_with_a_warning_when_almost_full(web, token_headers,
         ct["disk"] = usage          # the last one is stopped: nothing is shown for it
     post_report(web, token_headers, sample_report)
     page = web.get("/", headers={"Accept-Language": "en"}).get_data(as_text=True)
-    assert '<span class="b n" title="2.2 GB free of 3.9 GB">Disk 43%</span>' in page
-    assert '<span class="b w" title="600 MB free of 3.9 GB">Disk 85%</span>' in page
-    assert '<span class="b e" title="0 MB free of 3.9 GB">Disk 100%</span>' in page
+    for kind, free, text, percent in (("n", "2.2 GB", "43%", 43), ("w", "600 MB", "Disk 85%", 85), ("e", "0 MB", "Disk 100%", 100)):
+        assert (f'<span class="disk {kind}" title="Disk: {free} free of 3.9 GB">{text}'
+                f'<span class="meter"><i style="width:{percent}%">') in page
+    assert "Disk: 600 MB free of 3.9 GB<br>" in page        # also in the detail of the row
     assert "Disk almost full: CT 102 alpine-box (100%), CT 101 paperless (85%)<" in page and "Disk 99%" not in page
 
 
@@ -827,7 +858,7 @@ def test_a_report_without_disk_usage_still_works(web, token_headers, sample_repo
     sample_report["containers"][1]["disk"] = {"percent": "?"}
     post_report(web, token_headers, sample_report)
     page = web.get("/", headers={"Accept-Language": "en"}).get_data(as_text=True)
-    assert "almost full" not in page and "Disk " not in page and 'data-low=""' in page
+    assert "almost full:" not in page and 'class="disk ' not in page and 'data-low=""' in page
 
 
 def test_the_live_check_shows_the_disk_usage(web, token_headers):
@@ -835,4 +866,4 @@ def test_the_live_check_shows_the_disk_usage(web, token_headers):
               {"type": "step", "ctid": 5, "step": "system", "state": "done", "data": {"os_updates": 0, "disk": disk(91, 300)}}]
     web.post("/api/progress", json={"run": "r", "events": events}, headers=token_headers)
     live = web.get("/api/progress", headers={"Accept-Language": "en"}).get_json()["containers"]["5"]
-    assert live["disk"] == {"text": "Disk 91%", "kind": "e", "title": "300 MB free of 3.9 GB"}
+    assert live["disk"] == {"text": "Disk 91%", "kind": "e", "title": "Disk: 300 MB free of 3.9 GB", "percent": 91}
