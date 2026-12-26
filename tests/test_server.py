@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import datetime, timezone
 
 
 def post_report(web, token_headers, report):
@@ -782,6 +783,61 @@ def test_the_check_time_is_marked_for_the_browser_time_zone(web, token_headers, 
     assert '"date_fmt": "%Y-%m-%d %H:%M"' in page    # the browser formats it like the server
 
 
+# ---------------------------------------------------------------- hidden notices
+
+def notices_in(web, lang="en"):
+    return re.findall(r'<span id="notice-\d+">(.*?)</span><button type="button" data-notice="(.*?)"', page_in(web, lang))
+
+
+def with_disks(report, *percents):
+    for ct, percent in zip(report["containers"], percents, strict=False):
+        ct["disk"] = disk(percent, 600)
+    return report
+
+
+def hide(web, key):
+    return web.post("/api/notices/hide", json={"key": key})
+
+
+def test_a_notice_is_hidden_alone_until_it_changes(web, token_headers, sample_report):
+    sample_report["checked_at"] = datetime.now(timezone.utc).isoformat()
+    post_report(web, token_headers, with_disks(sample_report, 90, 86))
+    assert notices_in(web) == [("Disk almost full: CT 100 vaultwarden (90%)", "disk:100:90"),
+                               ("Disk almost full: CT 101 paperless (86%)", "disk:101:86")]
+    assert hide(web, "disk:100:90").status_code == 200
+    assert [key for _, key in notices_in(web)] == ["disk:101:86"]
+    assert [key for _, key in notices_in(web, "fr")] == ["disk:101:86"]         # whatever the language
+    assert 'class="disk e"' in row_of(web, 100)                                 # the row still says it
+
+    post_report(web, token_headers, sample_report)                              # a new check, the same value
+    assert [key for _, key in notices_in(web)] == ["disk:101:86"]
+    post_report(web, token_headers, with_disks(sample_report, 91, 86))
+    assert [key for _, key in notices_in(web)] == ["disk:100:91", "disk:101:86"]
+    post_report(web, token_headers, with_disks(sample_report, 90, 86))          # back to the hidden value: news again
+    assert [key for _, key in notices_in(web)] == ["disk:100:90", "disk:101:86"]
+
+
+def test_the_other_notices_can_be_hidden_too(web, token_headers, sample_report):
+    sample_report["collector_version"] = "0.1.0"
+    post_report(web, token_headers, sample_report)                              # an old report, from an old collector
+    stale, version = [key for _, key in notices_in(web)]
+    assert stale.startswith("stale:") and version.startswith("version:0.1.0:")
+    hide(web, version)
+    assert [key for _, key in notices_in(web)] == [stale]
+    hide(web, stale)
+    assert 'id="notices"' not in page_in(web)
+
+
+def test_hiding_only_accepts_a_current_notice(web, token_headers, sample_report):
+    import app as web_app
+    assert hide(web, "disk:100:90").status_code == 200                          # no report yet
+    post_report(web, token_headers, with_disks(sample_report, 90))
+    for key in ("disk:100:91", "x" * 1000, None, ["disk:100:90"], {"a": 1}):
+        assert hide(web, key).status_code == 200
+    assert web_app.hidden_notices() == []
+    assert web.post("/api/notices/hide", data={"key": "disk:100:90"}).status_code == 400     # a form of another site
+
+
 # ---------------------------------------------------------------- counters and search
 
 def test_the_counters_and_the_rows_agree(web, token_headers, sample_report):
@@ -843,7 +899,8 @@ def test_disk_usage_is_shown_with_a_warning_when_almost_full(web, token_headers,
         assert (f'<span class="disk {kind}" title="Disk: {free} free of 3.9 GB">{text}'
                 f'<span class="meter"><i style="width:{percent}%">') in page
     assert "Disk: 600 MB free of 3.9 GB<br>" in page        # also in the detail of the row
-    assert "Disk almost full: CT 102 alpine-box (100%), CT 101 paperless (85%)<" in page and "Disk 99%" not in page
+    assert page.index("Disk almost full: CT 102 alpine-box (100%)<") < page.index("Disk almost full: CT 101 paperless (85%)<")
+    assert page.count("almost full:") == 2 and "Disk 99%" not in page
 
 
 def test_the_rows_of_the_containers_with_little_space_are_marked(web, token_headers, sample_report):

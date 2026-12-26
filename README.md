@@ -240,6 +240,8 @@ Other mount points are not checked.
   history.
 - **Failure on the row.** A container whose update failed shows the date and the cause until the same type of update
   succeeds, or until a check finds nothing left to install.
+- **Notices.** The ✕ of a notice (disk almost full, versions that differ, report too old) hides it in every browser until
+  what it says changes: a disk hidden at 90 % is shown again at 91 %. The row and the counter still show the disk usage.
 - **Last job card.** The results of the last job stay on the page, with its console. *Clear* (once the job is over)
   removes them; more than three successes are folded into one line, failures always stay visible. A failure shows its
   cause when the output tells it (disk full, package manager locked, conflict between packages, DNS…) with the package

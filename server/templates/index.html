@@ -101,9 +101,9 @@
 <pre id="console"></pre></details>
 </div>
 {% endif %}
-{% if view.stale %}<div class="banner">{{ t('stale', hours=view.stale_hours) }}</div>{% endif %}
-{% if view.disk_full %}<div class="banner">{{ t('disk_full', list=view.disk_full|join(', ')) }}</div>{% endif %}
-{% if view.version_mismatch %}<div class="banner">{{ t('version_mismatch', collector=view.collector_version, server=version) }}</div>{% endif %}
+{% if view.notices %}<div id="notices">
+{% for n in view.notices %}<div class="banner"><span id="notice-{{ loop.index }}">{{ n.text }}</span><button type="button" data-notice="{{ n.key }}" title="{{ t('hide_notice') }}" aria-label="{{ t('hide_notice') }}" aria-describedby="notice-{{ loop.index }}">✕</button></div>
+{% endfor %}</div>{% endif %}
 <div class="metrics">
 {% for c in view.counters %}<button type="button" data-filter="{{ c.filter }}" aria-pressed="false" title="{{ t('filter_title') }}"><small>{{ c.label }}</small><strong>{{ c.n }}{% if c.total is not none %} / {{ c.total }}{% endif %}</strong></button>
 {% endfor %}</div>
