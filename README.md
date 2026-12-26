@@ -181,7 +181,7 @@ notes below).
 
 The counters at the top are filters: a click shows only their containers, a second click shows them all again. The
 search box filters by name or number. *Select all* only concerns the rows on screen, but a ticked container that is
-hidden is still updated: the button always gives the total. The containers without an update are folded at the bottom.
+hidden is still updated: the button always gives the total. The containers without an update are listed below the others.
 
 If a container concerned has less than 512 MB free on its root file system (at the last check), the page lists it and
 asks for a confirmation first: an upgrade needs room for the downloads and for the new files next to the old ones.

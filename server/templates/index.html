@@ -164,13 +164,14 @@
 {% endif %}
 
 {% if view.others %}
-<details id="others"><summary>{{ t('sec_others') }} (<span id="others-n">{{ view.others|length }}</span>)</summary>
+<section id="others">
+<h2>{{ t('sec_others') }} (<span id="others-n">{{ view.others|length }}</span>)</h2>
 {% for r in view.others %}
 <div class="row quiet pick" {{ row_data(r) }}><span></span>
 {% if r.disk_view %}<details><summary class="line">{{ cells(r) }}</summary><div class="detail">{{ r.disk_view.title }}</div></details>
 {% else %}<div class="line">{{ cells(r) }}</div>{% endif %}</div>
 {% endfor %}
-</details>
+</section>
 {% endif %}
 </div>
 <div role="tabpanel" id="panel-history" aria-labelledby="tab-history" hidden>

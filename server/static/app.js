@@ -232,7 +232,6 @@
         var n = others.querySelectorAll('.row:not([hidden])').length;
         document.getElementById('others-n').textContent = n;
         others.hidden = !n;
-        others.open = n > 0 && (filter !== '' || query !== '');   // a match must not stay folded
       }
       document.getElementById('no-match').hidden = shown > 0 || !allRows.length;
       refreshSelection();
