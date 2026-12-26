@@ -32,6 +32,7 @@
 {% else %}<span class="sub">{{ t('backup_unavailable')|safe }}</span>{% endif %}
 </div>
 <div class="opt-row"><label><input type="checkbox" id="opt-cleanup" checked> {{ t('opt_cleanup') }}</label></div>
+<div class="opt-row"><label><input type="checkbox" id="opt-autoremove"> {{ t('opt_autoremove') }}</label></div>
 {% endif %}
 </dialog>
 {% if not view %}

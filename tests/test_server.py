@@ -434,6 +434,19 @@ def test_cleanup_only_applies_to_docker_updates(web, token_headers, sample_repor
     assert job["backup"] is False and job["cleanup"] is False
 
 
+def test_autoremove_is_off_by_default_and_only_applies_to_system_updates(web, token_headers, sample_report):
+    import app as web_app
+    post_report(web, token_headers, sample_report)
+    page = web.get("/").get_data(as_text=True)
+    assert 'id="opt-autoremove">' in page and "Remove unused packages after upgrading system packages" in page
+    for body, expected in (({"action": "upgrade_os"}, False),
+                           ({"action": "upgrade_os", "autoremove": True}, True),
+                           ({"action": "update_docker", "autoremove": True}, False),
+                           ({"actions": ["upgrade_os", "update_docker"], "autoremove": True}, True)):
+        web_app.JOB_FILE.unlink(missing_ok=True)
+        assert web.post("/api/actions", json=body).get_json()["autoremove"] is expected
+
+
 def test_docker_update_needs_something_to_update_and_a_storage_for_backups(web, token_headers, sample_report):
     sample_report["containers"][1]["docker"] = [{"image": "redis:7", "update": False}]
     post_report(web, token_headers, sample_report)
