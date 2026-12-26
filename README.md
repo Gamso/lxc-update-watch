@@ -120,6 +120,9 @@ The collector reads `/etc/lxc-update-watch.json` (override with `LXC_WATCH_CONFI
 | `scripts_ref` | Branch, tag or commit of community-scripts the official `update-apps.sh` is downloaded from (default `main`). A commit pins the script the application update runs as root. |
 | `update_apps_sha256` | Optional. SHA-256 the downloaded `update-apps.sh` must have; any other content is refused. The console of every application update shows the hash it ran. |
 | `addon_sha256` | Optional. `{"<add-on>": "<sha256>"}`: SHA-256 the script of an add-on (`tools/addon/<add-on>.sh`) must have. While `update_apps_sha256` is set, an add-on without an entry here is not updated. |
+| `notify_url` | Optional. Address that receives a message when a job ends with failed updates, for example `https://ntfy.sh/<your-topic>`. Nothing is sent when everything succeeds. |
+| `notify_format` | `text` by default: the message as plain text and a `Title` header (ntfy). `json` sends `{"title": "...", "message": "..."}` (Gotify, a Home Assistant webhook). |
+| `notify_token` | Optional. Sent to `notify_url` as `Authorization: Bearer <token>`. |
 | `server_ca_file` | Optional. PEM file of the certificate (or private CA) of an `https` `server_url` that is not signed by a public CA. |
 
 Environment of the web service (`/etc/lxc-update-watch.env`):
@@ -216,6 +219,16 @@ Other mount points are not checked.
   itself every day; the upgrade runs `apt-get update` first (a failing repository is reported in the console but does
   not stop it), then checks again for a kernel. Set `allow_host_upgrade` to `false` in the collector config to remove
   the button. Once it is done, only the host's list is read again (the containers are not checked again).
+- **Snapshots.** With *Take a Proxmox snapshot of each container before updating it* (Options menu, off by default,
+  remembered by the browser), every container gets a snapshot named `lxcw_<date>` right before its first update, in
+  addition to the `vzdump` backup if that one is ticked too. The last two are kept and the older ones removed; your own
+  snapshots are never touched. If the snapshot fails (storage without snapshots, bind mount…), the container is not
+  updated. To go back: the container's *Snapshots* panel in Proxmox, or `pct rollback <ctid> <name>`; **everything
+  written since the snapshot is lost**. A snapshot is not a backup (it lives on the same disk) and it takes more and
+  more room in the storage as the container changes. The host upgrade takes none.
+- **Notifications.** With `notify_url` in the collector config, a job that ends with failures sends the list of the
+  containers concerned and the reasons. A job interrupted before its end (host rebooted, collector killed) sends
+  nothing. On a public service such as ntfy.sh, anyone who knows the topic can read the messages.
 - **Last job card.** The results of the last job stay on the page, with its console. *Clear* (once the job is over)
   removes them; more than three successes are folded into one line, failures always stay visible. A failure shows its
   cause when the output tells it (disk full, package manager locked, conflict between packages, DNS…) with the package
