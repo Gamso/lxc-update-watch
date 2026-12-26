@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 import sys
 
 import pytest
@@ -633,6 +635,82 @@ def test_chain_without_apps_or_docker_ignores_the_backup(monkeypatch):
     results, _ = run_chain({"actions": ["upgrade_os"], "targets": {"upgrade_os": [101]}, "ctids": [101], "backup": True},
                            {"backup_storage": None})
     assert results[0]["ok"] is True and not any(cmd[0] == "vzdump" for cmd in commands)
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
+@pytest.mark.parametrize("failing, code, calls", [
+    ("none", 0, ["update", "upgrade", "clean"]),
+    ("update", 100, ["update"]),
+    ("upgrade", 100, ["update", "upgrade"]),      # a failed upgrade stays a failure and cleans nothing
+    ("clean", 0, ["update", "upgrade", "clean"]),   # a failed clean does not hide a successful upgrade
+])
+def test_the_system_upgrade_empties_the_apt_cache_only_once_it_succeeded(tmp_path, failing, code, calls):
+    (tmp_path / "os-release").write_text("ID=debian\n")
+    fake = ('fake_apt() { for a in "$@"; do case "$a" in update|upgrade|clean|autoremove) echo "$a"; '
+            f'[ "$a" != {failing} ] || return 100;; esac; done; }}; ')
+    script = fake + c.UPGRADE_SCRIPT.replace("/etc/os-release", "./os-release").replace("apt-get", "fake_apt")
+    done = subprocess.run(["sh", "-c", script], cwd=tmp_path, capture_output=True, text=True)
+    assert (done.returncode, done.stdout.split()) == (code, calls)
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
+@pytest.mark.parametrize("os_id, plan, fail, code, expected, removes", [
+    ("debian", "Remv libold1 [1.2-3] [x:amd64 ]\nRemv python3-old [4.5]", "", 0,
+     "Unused packages to remove:\n  - libold1 1.2-3\n  - python3-old 4.5", True),
+    ("debian", "0 to remove", "", 0, "No unused package to remove", False),
+    ("debian", "", "-s", 1, "", False),                 # the simulation failed: nothing is removed
+    ("debian", "Remv libold1 [1.2-3]", "-y", 100, "libold1 1.2-3", True),
+    ("alpine", "Remv libold1 [1.2-3]", "", 0, "skipped", False),
+])
+def test_autoremove_lists_the_packages_before_removing_them(tmp_path, os_id, plan, fail, code, expected, removes):
+    (tmp_path / "os-release").write_text(f"ID={os_id}\n")
+    (tmp_path / "plan").write_text(plan + "\n")
+    fake = (f'fake_apt() {{ [ "$1" != "{fail}" ] || return 100; '
+            'if [ "$1" = -s ]; then cat plan; else echo "REAL $*"; fi; }; ')
+    if fail == "-y":
+        fake = fake.replace("|| return 100", '|| { echo "REAL $*"; return 100; }')
+    script = fake + c.AUTOREMOVE_SCRIPT.replace("/etc/os-release", "./os-release").replace("apt-get", "fake_apt")
+    done = subprocess.run(["sh", "-c", script], cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == code and expected in done.stdout, done.stderr
+    assert ("REAL -y autoremove" in done.stdout) is removes
+
+
+def fake_upgrade(monkeypatch, upgrade=0, removal=0):
+    """Record which of the two system scripts run, with the given exit codes."""
+    ran = []
+
+    def stream(cmd, prefix, shipper, timeout, env=None):
+        ran.append("autoremove" if c.AUTOREMOVE_SCRIPT in cmd else "upgrade")
+        return (removal if ran[-1] == "autoremove" else upgrade), "3 upgraded", False
+
+    monkeypatch.setattr(c, "stream_process", stream)
+    monkeypatch.setattr(c, "list_containers", lambda: [("101", "running", "a")])
+    return ran
+
+
+def test_autoremove_runs_only_when_asked_and_after_a_successful_upgrade(monkeypatch):
+    ran = fake_upgrade(monkeypatch)
+    assert c.upgrade_step(101, Shipper()) == (True, "3 upgraded", "") and ran == ["upgrade"]
+    ran.clear()
+    assert c.upgrade_step(101, Shipper(), True) == (True, "3 upgraded", "") and ran == ["upgrade", "autoremove"]
+    ran = fake_upgrade(monkeypatch, upgrade=100)
+    assert c.upgrade_step(101, Shipper(), True)[0] is False and ran == ["upgrade"]
+    fake_upgrade(monkeypatch, removal=100)
+    shipper = Shipper()
+    ok, message, _ = c.upgrade_step(101, shipper, True)
+    assert ok is True and "unused packages not removed" in message and "removing the unused packages failed" in shipper.text
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_autoremove_reaches_the_system_step_of_both_kinds_of_job(monkeypatch, asked):
+    ran = fake_upgrade(monkeypatch)
+    expected = ["upgrade", "autoremove"] if asked else ["upgrade"]
+    run_chain({"actions": ["upgrade_os"], "targets": {"upgrade_os": [101]}, "ctids": [101], "autoremove": asked})
+    assert ran == expected
+    ran.clear()
+    monkeypatch.setattr(c, "server_call", lambda *a, **k: {})
+    c.run_job({}, {"id": "x", "action": "upgrade_os", "ctids": [101], "autoremove": asked})
+    assert ran == expected
 
 
 def test_chain_stops_a_container_at_its_first_failure(monkeypatch):

@@ -173,7 +173,12 @@ container in the *All* view. There is no password: anyone who can open the page 
 notes below).
 
 - **Update system** runs `apt-get upgrade` (never `dist-upgrade`) or `apk upgrade` in containers with pending
-  packages, in parallel. Services may restart, Docker included.
+  packages, in parallel. Services may restart, Docker included. After a successful `apt-get upgrade` the downloaded
+  packages are deleted from the cache (`apt-get clean`). With *Remove unused packages after upgrading system packages*
+  (Options menu, off by default, remembered by the browser), the collector then runs `apt-get autoremove` in the
+  Debian and Ubuntu containers it has just upgraded, and lists the packages and their versions in the console. apt only
+  knows what other packages need: a library used by an application installed without apt (in `/opt`, a Python
+  environment…) can be removed. Install it again with `apt-get install <package>` if something stops working.
 - **Update applications** runs the official `tools/pve/update-apps.sh` unattended, one instance per container, for
   containers created by a helper script, or running an add-on, whose application has an update. With `backup_storage` set, the
   *Back up before updating applications and Docker stacks* option of the Options menu (gear icon, on by default,

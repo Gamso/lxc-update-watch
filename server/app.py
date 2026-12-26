@@ -696,10 +696,12 @@ def api_actions():
                       if (a == "upgrade_os" and backup_system) or (a in BACKUP_ACTIONS and backup_apps)]
     backup = bool(backup_actions)
     cleanup = bool(body.get("cleanup")) and "update_docker" in actions   # remove the old images afterwards
+    autoremove = body.get("autoremove") is True and "upgrade_os" in actions   # remove the unused packages afterwards
     if backup and not state.get("backup_storage"):
         api_error(400, "backup_not_configured", "backup_storage is not set in the collector config")
     job = {"id": uuid.uuid4().hex, "action": actions[0], "ctids": targets[actions[0]], "status": "pending",
-           "backup": backup, "backup_actions": backup_actions, "cleanup": cleanup, "requested_at": now_iso(), "results": []}
+           "backup": backup, "backup_actions": backup_actions, "cleanup": cleanup, "autoremove": autoremove,
+           "requested_at": now_iso(), "results": []}
     if len(actions) > 1:  # several updates: each container runs its steps one after the other
         job.update(action="update_chain", actions=actions, targets=targets,
                    ctids=sorted({ctid for ctids in targets.values() for ctid in ctids}))

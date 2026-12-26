@@ -734,13 +734,28 @@ def safe_collect_one(entry, config, cache, progress=None):
 
 # ---------------------------------------------------------------- jobs requested from the web page
 
+# apt-get keeps every .deb it downloads, which ends up filling small containers: the cache is emptied once the upgrade
+# succeeded. The braces keep a failed upgrade a failure, while a failed clean does not turn a success into one.
 UPGRADE_SCRIPT = (
     '. /etc/os-release 2>/dev/null; '
     'case "$ID" in '
     'debian|ubuntu) export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && '
-    'apt-get -y -o Dpkg::Options::=--force-confold upgrade;; '
+    'apt-get -y -o Dpkg::Options::=--force-confold upgrade && { apt-get clean || true; };; '
     'alpine) apk update && apk upgrade;; '
     '*) echo "unsupported OS"; exit 2;; esac'
+)
+
+# Optional, after a successful upgrade. The packages are listed first, with their version, so that one an application
+# still needed can be installed again: apt only knows the needs of other packages, not of what was installed without it.
+AUTOREMOVE_SCRIPT = (
+    '. /etc/os-release 2>/dev/null; '
+    'case "$ID" in debian|ubuntu) ;; *) echo "Unused packages: only handled on Debian and Ubuntu, skipped"; exit 0;; esac; '
+    'export DEBIAN_FRONTEND=noninteractive LC_ALL=C; '
+    'plan=$(apt-get -s autoremove) || exit 1; '
+    r"""list=$(printf '%s\n' "$plan" | sed -n 's/^Remv \([^ ]*\) \[\([^]]*\)\].*/  - \1 \2/p'); """
+    '[ -n "$list" ] || { echo "No unused package to remove"; exit 0; }; '
+    'echo "Unused packages to remove:"; echo "$list"; '
+    'apt-get -y autoremove'
 )
 
 CSI_RE = re.compile(r"\x1b\[[0-9;?]*([@-~])")
@@ -882,13 +897,23 @@ def stream_process(cmd, prefix, shipper, timeout, env=None, answer=None):
     return (124 if timed_out else code), state["last"], state["error"]
 
 
-def upgrade_step(ctid, shipper):
-    """Upgrade the system packages of one LXC (plain upgrade, never dist-upgrade); returns (ok, message, note)."""
+def upgrade_step(ctid, shipper, autoremove=False):
+    """Upgrade the system packages of one LXC (plain upgrade, never dist-upgrade); returns (ok, message, note).
+
+    With `autoremove`, the packages nothing depends on any more are removed once the upgrade succeeded. A failure
+    there is reported, but the upgrade remains a success."""
     code, last, _ = stream_process(in_container(ctid, ["sh", "-c", UPGRADE_SCRIPT], 1800),
                                    f"[CT {ctid}] ", shipper, 1800 + HOST_TIMEOUT_MARGIN)
     if code == 124:
         return False, "timed out after 30 minutes", "timed out after 30 minutes"
-    return code == 0, last[:200], ""
+    message = last[:200]
+    if code == 0 and autoremove:
+        removal, _, _ = stream_process(in_container(ctid, ["sh", "-c", AUTOREMOVE_SCRIPT], 900),
+                                       f"[CT {ctid}] ", shipper, 900 + HOST_TIMEOUT_MARGIN)
+        if removal != 0:
+            shipper.write(f"[CT {ctid}] The upgrade succeeded, but removing the unused packages failed\n")
+            message = f"{last[:160]}, unused packages not removed"
+    return code == 0, message, ""
 
 
 def backup_actions(job):
@@ -899,16 +924,16 @@ def backup_actions(job):
     return {"update_apps", "update_docker"} if job.get("backup") else set()
 
 
-def upgrade_one(ctid, name, shipper, storage=None):
+def upgrade_one(ctid, name, shipper, storage=None, autoremove=False):
     if storage and not backup_container(ctid, storage, shipper):
         ok, message, note = False, "backup failed: nothing was updated", "backup failed, nothing was updated"
     else:
-        ok, message, note = upgrade_step(ctid, shipper)
+        ok, message, note = upgrade_step(ctid, shipper, autoremove)
     finish(shipper, ctid, ok, note)
     return {"label": f"CT {ctid} {name}", "ok": ok, "message": message}
 
 
-def upgrade_containers(ctids, config, shipper, backup=False):
+def upgrade_containers(ctids, config, shipper, backup=False, autoremove=False):
     storage = config.get("backup_storage")
     if backup and not storage:
         return [{"label": "Backup", "ok": False, "message": "backup_storage is not set in the collector config"}]
@@ -925,7 +950,8 @@ def upgrade_containers(ctids, config, shipper, backup=False):
                   f"{', backing up first' if backup else ', no backup'}\n")
     for ctid in skipped:
         finish(shipper, ctid, False, "container stopped or not found")
-    results += map_containers(lambda t: upgrade_one(*t, shipper, storage if backup else None), todo, workers, shipper)
+    results += map_containers(lambda t: upgrade_one(*t, shipper, storage if backup else None, autoremove),
+                              todo, workers, shipper)
     return sorted(results, key=lambda r: r["label"])
 
 
@@ -1387,7 +1413,7 @@ def update_chain(job, config, shipper):
 
     def run_step(action, ctid, name):
         if action == "upgrade_os":
-            return upgrade_step(ctid, shipper)
+            return upgrade_step(ctid, shipper, bool(job.get("autoremove")))
         if action == "update_apps":
             # The backup, if any, was made before the first backed up step.
             if pct_exec(ctid, "test -f /usr/bin/update")[0] != 0:
@@ -1450,7 +1476,8 @@ def run_job(config, job):
     shipper = LogShipper(config, job["id"])
     try:
         if job["action"] == "upgrade_os":
-            results = upgrade_containers(job["ctids"], config, shipper, "upgrade_os" in backup_actions(job))
+            results = upgrade_containers(job["ctids"], config, shipper, "upgrade_os" in backup_actions(job),
+                                         bool(job.get("autoremove")))
         elif job["action"] == "update_apps":
             results = update_apps(job, config, shipper)
         elif job["action"] == "update_docker":
