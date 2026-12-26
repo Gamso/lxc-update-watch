@@ -10,6 +10,10 @@ All notable changes to this project are documented here. The format follows
 - *Remove unused packages after upgrading system packages* option (Options menu, off by default): runs
   `apt-get autoremove` in Debian and Ubuntu containers after a successful *Update system*. The console lists the
   packages and their versions first; a failed removal is reported without making the update a failure.
+- A failed update says why: a full disk, a locked package manager, an interrupted installation, a conflict between
+  packages, unmet dependencies, a DNS failure, a refused repository signature or the package dpkg stopped on, instead
+  of the generic last line (`Sub-process /usr/bin/dpkg returned an error code (1)`). The cause is repeated at the end
+  of the console output and translated on the page.
 
 ### Changed
 - *Update system* empties the apt package cache (`apt-get clean`) of Debian and Ubuntu containers after a successful

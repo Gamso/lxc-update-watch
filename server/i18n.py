@@ -108,6 +108,15 @@ STRINGS = {
         "err.local_digest_not_found": "local digest not found",
         "err.registry_unreachable": "registry unreachable or private",
         "err.apt_failed": "apt-get failed on the host",
+        "cause.disk_full": "disk full",
+        "cause.read_only": "read-only file system",
+        "cause.locked": "package manager locked by another process",
+        "cause.interrupted": "earlier installation interrupted, run dpkg --configure -a",
+        "cause.conflict": "conflict between packages",
+        "cause.dependencies": "unmet dependencies",
+        "cause.dns": "DNS name resolution failed",
+        "cause.signature": "repository signature refused",
+        "cause.package": "package error",
         "api_err.unknown_action": "Unknown action.",
         "api_err.no_report": "No report received yet.",
         "api_err.job_running": "A job is already running.",
@@ -221,6 +230,15 @@ STRINGS = {
         "err.local_digest_not_found": "digest local introuvable",
         "err.registry_unreachable": "registre injoignable ou privé",
         "err.apt_failed": "apt-get a échoué sur l'hôte",
+        "cause.disk_full": "disque plein",
+        "cause.read_only": "système de fichiers en lecture seule",
+        "cause.locked": "gestionnaire de paquets verrouillé par un autre processus",
+        "cause.interrupted": "installation précédente interrompue, lancer dpkg --configure -a",
+        "cause.conflict": "conflit entre paquets",
+        "cause.dependencies": "dépendances non satisfaites",
+        "cause.dns": "échec de la résolution DNS",
+        "cause.signature": "signature du dépôt refusée",
+        "cause.package": "erreur de paquet",
         "api_err.unknown_action": "Action inconnue.",
         "api_err.no_report": "Aucun rapport reçu pour le moment.",
         "api_err.job_running": "Un travail est déjà en cours.",
@@ -261,6 +279,13 @@ class Translator:
     def error(self, code):
         """Translate a machine error code sent by the collector; unknown values are shown as they are."""
         return self(f"err.{code}") if f"err.{code}" in STRINGS[DEFAULT] else code
+
+    def message(self, text):
+        """Result of a job: the collector writes it in English, but the causes of failure it recognizes are translated."""
+        for key, phrase in STRINGS[DEFAULT].items():
+            if key.startswith("cause."):
+                text = text.replace(phrase, self(key))
+        return text
 
     def browser_strings(self):
         strings = {key: self(key) for key in JS_KEYS}
