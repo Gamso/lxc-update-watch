@@ -149,42 +149,51 @@ APK_CHECK_SCRIPT = (
 )
 
 
-def os_updates(ctid):
-    """(OS id, number of pending packages, package lines). The number is None when it cannot be known: unsupported
-    OS, package lists that could not be refreshed, or a check that timed out."""
-    _, osid = pct_exec(ctid, ". /etc/os-release 2>/dev/null; echo \"$ID\"")
-    osid = osid or "unknown"
+def os_updates(ctid, osid):
+    """(number of pending packages, package lines). The number is None when it cannot be known: unsupported OS, package
+    lists that could not be refreshed, or a check that timed out."""
     if osid in ("debian", "ubuntu"):
         code, out = pct_exec(ctid, APT_CHECK_SCRIPT, timeout=300)
         if code != 0 or OS_CHECK_FAILED in out:
-            return osid, None, []
+            return None, []
         packages = []
         for line in out.splitlines():
             m = APT_INST_RE.match(line)
             if m:
                 name, old, new = m.groups()
                 packages.append(f"{name} {old} → {new}" if old else f"{name} → {new}")
-        return osid, len(packages), packages
+        return len(packages), packages
     if osid == "alpine":
         code, out = pct_exec(ctid, APK_CHECK_SCRIPT, timeout=300)
         if code != 0 or OS_CHECK_FAILED in out:
-            return osid, None, []
+            return None, []
         packages = [line.split()[0] for line in out.splitlines() if line.strip()]
-        return osid, len(packages), packages
-    return osid, None, []
+        return len(packages), packages
+    return None, []
 
 
-# ---------------------------------------------------------------- disk space
+# ---------------------------------------------------------------- what a container is
+
+# Everything that can be read at once: starting a command in a container costs more than these commands.
+INFO_SCRIPT = ('. /etc/os-release 2>/dev/null; echo "os=$ID"; [ ! -f /usr/bin/update ] || echo helper_script; '
+               'df -Pk / 2>/dev/null; true')
 
 # Read from the end of the line: the file system name can be empty or hold spaces.
 DF_RE = re.compile(r"(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%\s+/$")
 
 
-def disk_usage(ctid):
-    """Root file system of a container: {"size", "free" (bytes), "percent" (used)}, or None if df cannot tell.
+def container_info(ctid):
+    """(OS id, whether a helper script created the container, disk usage or None) of a container."""
+    code, out = pct_exec(ctid, INFO_SCRIPT, timeout=30)
+    lines = out.splitlines() if code == 0 else []
+    osid = next((line[3:] for line in lines if line.startswith("os=")), "")
+    return osid or "unknown", "helper_script" in lines, disk_usage(lines[-1] if lines else "")
+
+
+def disk_usage(out):
+    """Root file system in the output of df: {"size", "free" (bytes), "percent" (used)}, or None if it does not tell.
     Other mount points are not looked at."""
-    code, out = pct_exec(ctid, "df -Pk /", timeout=30)
-    match = DF_RE.search(out) if code == 0 else None
+    match = DF_RE.search(out)
     if not match:
         return None
     size, _, free, percent = map(int, match.groups())
@@ -758,10 +767,8 @@ def collect_one(entry, config, cache, progress=None):
     if status != "running":
         return ct
     report_step(progress, ctid, "system", "running")
-    ct["os"], ct["os_updates"], ct["packages"] = os_updates(ctid)
-    rc, _ = pct_exec(ctid, "test -f /usr/bin/update")
-    ct["helper_script"] = rc == 0
-    ct["disk"] = disk_usage(ctid)
+    ct["os"], ct["helper_script"], ct["disk"] = container_info(ctid)
+    ct["os_updates"], ct["packages"] = os_updates(ctid, ct["os"])
     report_step(progress, ctid, "system", "done",
                 {k: ct[k] for k in ("os", "os_updates", "packages", "helper_script", "disk")})
 
