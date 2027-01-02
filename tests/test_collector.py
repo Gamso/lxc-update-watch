@@ -132,27 +132,25 @@ def test_manual_application_errors_are_codes(monkeypatch):
     assert c.app_status("1", {}, "", {})["error"] == "missing_version_source"
 
 
-def fake_os(osid, code, out):
-    def pct_exec(ctid, script, timeout=120):
-        return (0, osid) if "os-release" in script else (code, out)
-    return pct_exec
+def fake_reply(code, out):
+    return lambda ctid, script, timeout=120: (code, out)
 
 
 def test_os_updates_parses_apt_and_apk(monkeypatch):
-    monkeypatch.setattr(c, "pct_exec", fake_os("debian", 0, "Inst tzdata [2026e] (2026f Debian:13 [all])"))
-    assert c.os_updates("1") == ("debian", 1, ["tzdata 2026e → 2026f"])
-    monkeypatch.setattr(c, "pct_exec", fake_os("debian", 0, ""))
-    assert c.os_updates("1") == ("debian", 0, [])
-    monkeypatch.setattr(c, "pct_exec", fake_os("alpine", 0, "musl-1.2.5-r1 x86_64 {musl} (MIT) [upgradable from: musl-1.2.5-r0]"))
-    assert c.os_updates("1") == ("alpine", 1, ["musl-1.2.5-r1"])
+    monkeypatch.setattr(c, "pct_exec", fake_reply(0, "Inst tzdata [2026e] (2026f Debian:13 [all])"))
+    assert c.os_updates("1", "debian") == (1, ["tzdata 2026e → 2026f"])
+    monkeypatch.setattr(c, "pct_exec", fake_reply(0, ""))
+    assert c.os_updates("1", "debian") == (0, [])
+    monkeypatch.setattr(c, "pct_exec", fake_reply(0, "musl-1.2.5-r1 x86_64 {musl} (MIT) [upgradable from: musl-1.2.5-r0]"))
+    assert c.os_updates("1", "alpine") == (1, ["musl-1.2.5-r1"])
 
 
 @pytest.mark.parametrize("osid", ["debian", "alpine"])
 def test_os_updates_are_unknown_when_the_lists_cannot_be_refreshed(monkeypatch, osid):
-    monkeypatch.setattr(c, "pct_exec", fake_os(osid, 0, c.OS_CHECK_FAILED))
-    assert c.os_updates("1") == (osid, None, [])
-    monkeypatch.setattr(c, "pct_exec", fake_os(osid, 124, ""))  # timed out
-    assert c.os_updates("1") == (osid, None, [])
+    monkeypatch.setattr(c, "pct_exec", fake_reply(0, c.OS_CHECK_FAILED))
+    assert c.os_updates("1", osid) == (None, [])
+    monkeypatch.setattr(c, "pct_exec", fake_reply(124, ""))  # timed out
+    assert c.os_updates("1", osid) == (None, [])
 
 
 def test_an_unreachable_repository_is_an_error_for_apt():
@@ -162,7 +160,7 @@ def test_an_unreachable_repository_is_an_error_for_apt():
 
 
 def test_an_application_from_apt_is_unknown_when_the_lists_are(monkeypatch):
-    monkeypatch.setattr(c, "os_updates", lambda ctid: ("debian", None, []))
+    monkeypatch.setattr(c, "os_updates", lambda ctid, osid: (None, []))
     monkeypatch.setattr(c, "pct_exec", lambda *a, **k: (0, "1.0"))
     monkeypatch.setattr(c, "docker_status", lambda *a: [])
     ct = c.collect_one(("103", "running", "x"), {"apps": {"103": {"name": "cf", "apt_package": "cf"}}}, {})
@@ -294,8 +292,8 @@ class Recorder:
 
 
 def test_collect_one_reports_every_step_in_order(monkeypatch):
-    monkeypatch.setattr(c, "os_updates", lambda ctid: ("debian", 2, ["a", "b"]))
-    monkeypatch.setattr(c, "pct_exec", lambda *a, **k: (0, ""))
+    monkeypatch.setattr(c, "os_updates", lambda ctid, osid: (2, ["a", "b"]))
+    monkeypatch.setattr(c, "container_info", lambda ctid: ("debian", True, None))
     monkeypatch.setattr(c, "auto_app_status", lambda *a: {"name": "App", "installed": "1", "latest": "1", "update": False})
     monkeypatch.setattr(c, "docker_status", lambda *a: [{"image": "x", "update": False}])
     recorder = Recorder()
@@ -1043,7 +1041,7 @@ def test_an_image_pulled_again_but_not_restarted_is_an_update(monkeypatch):
 
 @pytest.mark.parametrize("reply", [(124, ""), (137, ""), (0, c.DOCKER_FAILED)])
 def test_docker_that_does_not_answer_is_not_a_container_without_docker(monkeypatch, reply):
-    monkeypatch.setattr(c, "os_updates", lambda ctid: ("debian", 0, []))
+    monkeypatch.setattr(c, "os_updates", lambda ctid, osid: (0, []))
     monkeypatch.setattr(c, "pct_exec", lambda ctid, script, timeout=120: reply if script == c.DOCKER_LIST_SCRIPT else (1, ""))
     recorder = Recorder()
     ct = c.collect_one(("101", "running", "x"), {"auto_apps": False}, {}, recorder)
@@ -1352,12 +1350,22 @@ def test_other_github_failures_keep_the_generic_error(github, monkeypatch):
     ("/dev/x 100 100 0 100% /", {"size": 102400, "free": 0, "percent": 100}),
     ("df: /: cannot read", None),
 ])
-def test_disk_usage_is_read_from_df(monkeypatch, line, expected):
+def test_one_command_tells_what_a_container_is(monkeypatch, line, expected):
     header = "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
-    monkeypatch.setattr(c, "pct_exec", lambda *a, **k: (0, (header + line).strip()))
-    assert c.disk_usage(120) == expected
+    calls = []
+    monkeypatch.setattr(c, "pct_exec", lambda *a, **k: calls.append(a) or (0, f"os=debian\nhelper_script\n{header}{line}"))
+    assert c.container_info(120) == ("debian", True, expected) and len(calls) == 1
+    monkeypatch.setattr(c, "pct_exec", lambda *a, **k: (0, f"os=\n{header}{line}"))
+    assert c.container_info(120) == ("unknown", False, expected)
     monkeypatch.setattr(c, "pct_exec", lambda *a, **k: (124, ""))
-    assert c.disk_usage(120) is None
+    assert c.container_info(120) == ("unknown", False, None)
+
+
+@pytest.mark.skipif(shutil.which("sh") is None or not c.Path("/etc/os-release").exists(), reason="needs Linux")
+def test_the_information_script_on_a_real_system(monkeypatch):
+    monkeypatch.setattr(c, "pct_exec", lambda ctid, script, timeout: c.run(["sh", "-c", script]))
+    osid, helper, disk = c.container_info(1)
+    assert osid not in ("", "unknown") and helper is False and disk["size"] > disk["free"] > 0
 
 
 # ---------------------------------------------------------------- cause of a failure
