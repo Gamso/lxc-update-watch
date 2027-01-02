@@ -87,7 +87,10 @@ def pct_exec(ctid, script, timeout=120):
 
 
 def list_containers():
-    _, out = run(["pct", "list"])
+    """(CTID, status, name) of every container. A failure is an error, never an empty list: it would clear the page."""
+    code, out = run(["pct", "list"])
+    if code != 0:
+        raise RuntimeError("pct list timed out" if code == 124 else f"pct list failed (exit code {code})")
     containers = []
     for line in out.splitlines()[1:]:
         parts = line.split()
@@ -405,9 +408,11 @@ MANIFEST_ACCEPT = ", ".join([
 # <its org.opencontainers.image.version label>. `docker ps --format {{.Image}}` is not enough: once the tag has been
 # pulled again (a newer image downloaded but the container not recreated), it prints the bare image ID, and the running
 # image could no longer be compared.
+DOCKER_FAILED = "__LXCW_DOCKER_FAILED__"
 DOCKER_LIST_SCRIPT = (
     "command -v docker >/dev/null 2>&1 || exit 0; "
-    "for id in $(docker ps -q 2>/dev/null); do docker inspect -f '{{.Config.Image}}|{{.Image}}' \"$id\"; done "
+    f"ids=$(docker ps -q 2>/dev/null) || {{ echo {DOCKER_FAILED}; exit 0; }}; "
+    "for id in $ids; do docker inspect -f '{{.Config.Image}}|{{.Image}}' \"$id\"; done "
     "| sort -u | while IFS='|' read -r img imgid; do "
     "d=$(docker image inspect -f '{{json .RepoDigests}}' \"$imgid\" 2>/dev/null) || d='[]'; "
     "v=$(docker image inspect -f '{{index .Config.Labels \"org.opencontainers.image.version\"}}' \"$imgid\" "
@@ -542,13 +547,19 @@ def newer_tag(tag, tags, same_major=False):
     return best
 
 
+class DockerUnreachable(Exception):
+    """Docker is installed in the container but does not answer: its images are unknown, not missing."""
+
+
 def docker_status(ctid, auth, cache, new_tags=True):
     """For every image running in the LXC: compare its local digest with the registry's (same tag rebuilt) and, with
     new_tags, look for a newer tag of the same shape (a new version published under a new tag).
 
     new_tags is off for a container installed by a community-scripts helper script: its `update` command decides
     which image version to run, a newer tag it does not support yet is not an update."""
-    _, out = pct_exec(ctid, DOCKER_LIST_SCRIPT, timeout=60)
+    code, out = pct_exec(ctid, DOCKER_LIST_SCRIPT, timeout=60)
+    if code in (124, 137) or DOCKER_FAILED in out:   # stopped by the time limit, or refused by the daemon
+        raise DockerUnreachable
     images = []
     for line in out.splitlines():
         image, _, rest = line.partition("\t")
@@ -765,10 +776,13 @@ def collect_one(entry, config, cache, progress=None):
     report_step(progress, ctid, "app", "done", {"app": ct["app"]} if "app" in ct else None)
 
     report_step(progress, ctid, "docker", "running")
-    docker = docker_status(ctid, config.get("registry_auth", {}), cache, not ct["helper_script"])
-    if docker:
-        ct["docker"] = docker
-    report_step(progress, ctid, "docker", "done", {"docker": docker} if docker else None)
+    try:
+        docker = docker_status(ctid, config.get("registry_auth", {}), cache, not ct["helper_script"])
+        if docker:
+            ct["docker"] = docker
+    except DockerUnreachable:
+        ct["docker_error"] = "docker_unreachable"
+    report_step(progress, ctid, "docker", "done", {k: ct[k] for k in ("docker", "docker_error") if k in ct})
     return ct
 
 
@@ -1784,7 +1798,10 @@ def main():
 
     started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     cache = {}
-    to_check = list_containers()
+    try:
+        to_check = list_containers()
+    except RuntimeError as e:   # the page keeps its last report
+        sys.exit(f"Check abandoned: {e}")
     progress = None if args.dry_run else ProgressReporter(config, started_at)
     if progress:
         progress.event(type="start", containers=[{"ctid": int(c[0]), "name": c[2], "status": c[1]} for c in to_check])

@@ -1014,6 +1014,40 @@ def test_an_image_pulled_again_but_not_restarted_is_an_update(monkeypatch):
     assert c.docker_status("1", {}, {}) == [{"image": "nginx:latest", "update": True}]
 
 
+@pytest.mark.parametrize("reply", [(124, ""), (137, ""), (0, c.DOCKER_FAILED)])
+def test_docker_that_does_not_answer_is_not_a_container_without_docker(monkeypatch, reply):
+    monkeypatch.setattr(c, "os_updates", lambda ctid: ("debian", 0, []))
+    monkeypatch.setattr(c, "pct_exec", lambda ctid, script, timeout=120: reply if script == c.DOCKER_LIST_SCRIPT else (1, ""))
+    recorder = Recorder()
+    ct = c.collect_one(("101", "running", "x"), {"auto_apps": False}, {}, recorder)
+    assert ct["docker_error"] == "docker_unreachable" and "docker" not in ct
+    assert recorder.events[-1]["data"] == {"docker_error": "docker_unreachable"}
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
+@pytest.mark.parametrize("docker, expected", [
+    ("return 1", c.DOCKER_FAILED + "\n"), ("return 0", ""),
+    ('case "$*" in "ps -q") echo id1;; inspect*) echo "nginx|sha";; *RepoDigests*) echo "[]";; *) echo 1.2;; esac', "nginx\t[]\t1.2\n"),
+])
+def test_the_docker_list_script_tells_a_failure_from_an_empty_list(docker, expected):
+    script = f"docker() {{ {docker}; }}; {c.DOCKER_LIST_SCRIPT}"
+    assert subprocess.run(["sh", "-c", script], capture_output=True, text=True).stdout == expected
+
+
+@pytest.mark.parametrize("code, reason", [(124, "timed out"), (255, "exit code 255")])
+def test_a_failing_container_list_is_an_error_not_an_empty_page(monkeypatch, tmp_path, code, reason):
+    config = tmp_path / "config.json"
+    config.write_text('{"server_url": "http://x", "token": "t"}', encoding="utf-8")
+    sent = []
+    monkeypatch.setattr(c, "CONFIG_PATH", str(config))
+    monkeypatch.setattr(c, "run", lambda cmd, timeout=120: (code, "") if cmd == ["pct", "list"] else (0, ""))
+    monkeypatch.setattr(c, "server_call", lambda *a, **k: sent.append(a) or {})
+    monkeypatch.setattr(c.sys, "argv", ["lxc_collect.py"])
+    with pytest.raises(SystemExit, match=reason):
+        c.main()
+    assert sent == []
+
+
 @pytest.mark.parametrize("digests, update", [
     (["app@sha256:old", "app@sha256:new"], False),       # the tag was published again with the same content
     (["app@sha256:new", "app@sha256:old"], False),

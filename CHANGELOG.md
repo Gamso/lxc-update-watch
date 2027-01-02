@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
   the cache is used. A cached script can no longer be read, or run, while it is only half written.
 - When the console of a job goes over 1 MB, the end of each container is still shown: a container that succeeded no
   longer looks failed, and a long job is no longer taken for a dead one.
+- When Proxmox does not give the list of containers, the page keeps its last report instead of becoming empty.
+- A container where Docker does not answer says so, instead of looking like a container without Docker.
 
 ## [0.8.0] - 2026-12-26
 

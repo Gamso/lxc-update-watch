@@ -441,6 +441,9 @@ def app_badges(ct, tr, final=True):
             text, kind = f"{app_info['name']} {app_info['installed']}", "s"
         badges.append((text, kind, text))
     badges += [image_badge(i, tr) for i in ct.get("docker") or []]
+    if ct.get("docker_error"):
+        text = tr("b_app_error", name="Docker", error=tr.error(ct["docker_error"]))
+        badges.append((text, "n", text))
     if not badges and final:
         badges.append((tr("b_app_untracked"), "n", tr("b_app_untracked")))
     return badges
