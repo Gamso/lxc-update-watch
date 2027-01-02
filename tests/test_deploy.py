@@ -15,3 +15,9 @@ def test_deploy_script_ships_every_file_of_the_service_and_the_collector():
                and p.suffix != ".bak" and p.name != "config.example.json"}
     assert shipped - manifest == set(), "files missing from the $Manifest of deploy.ps1"
     assert all((ROOT / path).exists() for path in manifest), manifest
+
+
+def test_the_service_answers_while_a_browser_keeps_connections_open():
+    unit = (ROOT / "deploy" / "lxc-update-watch.service").read_text(encoding="utf-8")
+    command = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+    assert "--threads 16" in command   # a single thread is held by the first idle connection

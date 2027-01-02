@@ -15,6 +15,8 @@ All notable changes to this project are documented here. The format follows
 - A command that exceeds its time limit is stopped with everything it started. Before, a process left behind could block
   the job, and with it every later check and update, until the host was restarted. An application update that makes its
   own backup gets 2 h 30 instead of one hour.
+- The page no longer freezes for up to 30 seconds when a browser opens a connection in advance without using it: the
+  service runs with 16 threads.
 
 ## [0.8.0] - 2026-12-26
 
