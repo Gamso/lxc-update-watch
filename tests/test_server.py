@@ -793,6 +793,12 @@ def test_a_long_job_that_keeps_writing_stays_active(web, token_headers, sample_r
     old = time.time() - 4 * 3600
     os.utime(web_app.LOG_FILE, (old, old))
     assert web.post("/api/actions", json={"action": "update_docker"}).status_code == 202   # silent for 4 hours
+def test_docker_that_does_not_answer_is_shown(web, token_headers, sample_report):
+    sample_report["containers"][0]["docker_error"] = "docker_unreachable"
+    post_report(web, token_headers, sample_report)
+    assert "Docker: not responding" in web.get("/", headers={"Accept-Language": "en"}).get_data(as_text=True)
+
+
 def test_a_container_the_collector_could_not_check_says_so(web, token_headers, sample_report):
     sample_report["containers"][0].update(error="check_failed: boom", os_updates=None)
     sample_report["containers"][0].pop("app", None)
