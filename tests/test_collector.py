@@ -1236,6 +1236,39 @@ def test_latest_release_goes_through_the_disk_cache(github):
     assert len(github["calls"]) == 1
 
 
+@pytest.mark.parametrize("error", [ConnectionResetError("reset"), c.http.client.IncompleteRead(b"half"),
+                                   c.urllib.error.URLError("no route"), TimeoutError()], ids=lambda e: type(e).__name__)
+def test_a_dropped_connection_falls_back_on_the_cached_copy(github, monkeypatch, error):
+    def dropped(*args, **kwargs):
+        raise error
+
+    github["replies"]["script.sh"] = "echo 1"
+    assert c.cached_fetch("https://x/script.sh", 60) == "echo 1"
+    monkeypatch.setattr(c.urllib.request, "urlopen", dropped)
+    assert c.cached_fetch("https://x/script.sh", 0) == "echo 1"
+    assert c.cached_fetch("https://x/other.sh", 0) is None
+    assert c.registry_tags("ghcr.io", "o/app", {}, {}) is None and c.registry_digest("ghcr.io", "o/app", "1", {}, {}) is None
+
+
+def test_a_cache_file_is_never_half_written(github, monkeypatch, tmp_path):
+    github["replies"]["script.sh"] = "echo 1"
+    c.cached_fetch("https://x/script.sh", 60)
+    github["replies"]["script.sh"] = "echo 2"
+    replace = c.os.replace
+    seen = []
+    # Right before the new copy takes its place, a reader still gets the whole previous one.
+    monkeypatch.setattr(c.os, "replace", lambda tmp, path: seen.append(c.Path(path).read_text()) or replace(tmp, path))
+    assert c.cached_fetch("https://x/script.sh", 0) == "echo 2" and seen == ["echo 1"]
+
+    def full(*args):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(c.os, "replace", full)
+    github["replies"]["script.sh"] = "echo 3"
+    assert c.cached_fetch("https://x/script.sh", 0) == "echo 3"
+    assert [p.read_text() for p in tmp_path.iterdir()] == ["echo 2"]      # nothing left behind
+
+
 def test_a_spent_github_quota_is_named_as_the_reason(github, monkeypatch):
     github["replies"]["api.github.com"] = 403
     monkeypatch.setattr(c, "pct_exec", lambda *a, **k: (0, "1.0.0"))
