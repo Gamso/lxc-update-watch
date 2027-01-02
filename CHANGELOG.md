@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 - A package repository that cannot be reached is no longer taken for "nothing to update": the container is shown as
   *Unknown*, and its system update fails with the cause instead of ending well without installing anything.
+- A command that exceeds its time limit is stopped with everything it started. Before, a process left behind could block
+  the job, and with it every later check and update, until the host was restarted. An application update that makes its
+  own backup gets 2 h 30 instead of one hour.
 
 ## [0.8.0] - 2026-12-26
 

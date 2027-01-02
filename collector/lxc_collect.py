@@ -12,8 +12,10 @@ import hashlib
 import http.client
 import json
 import os
+import queue
 import re
 import shlex
+import signal
 import socket
 import ssl
 import subprocess
@@ -67,8 +69,10 @@ def run(cmd, timeout=120):
 
 # Run "$@" under `timeout` inside the container when it has one ($0 is the number of seconds). Killing `pct exec` on
 # the host does not reliably stop what it started in the container (a hung apt or docker pull would keep running
-# and keep its locks), so the limit is enforced in the container itself.
-TIMEOUT_GUARD = 'if command -v timeout >/dev/null 2>&1; then exec timeout "$0" "$@"; fi; exec "$@"'
+# and keep its locks), so the limit is enforced in the container itself. What ignores the request to stop is killed 10 s
+# later, where `timeout` knows -k (an old BusyBox does not).
+TIMEOUT_GUARD = ('if timeout -k 1 1 true >/dev/null 2>&1; then exec timeout -k 10 "$0" "$@"; fi; '
+                 'if command -v timeout >/dev/null 2>&1; then exec timeout "$0" "$@"; fi; exec "$@"')
 HOST_TIMEOUT_MARGIN = 30   # the host only kills `pct exec` if the container's own timeout did not end it first
 
 
@@ -899,6 +903,79 @@ class FailureCause:
         return f"package error ({self.package}): {self.reason or 'see the console'}" if self.package else ""
 
 
+KILL_GRACE = 10   # seconds left to a command asked to stop, then to the end of its output once it is killed
+
+
+class CommandOutput:
+    """Runs a command and gives its output as it comes, for `timeout` seconds at most.
+
+    A command is not alone: bash starts pct, which starts others. Killing the first one leaves the rest running with the
+    output still open, and the job would wait for them forever. So the command runs in a process group of its own, which
+    is stopped as a whole (asked first, so that vzdump can release the container), and whatever escaped from it is no
+    longer waited for."""
+
+    def __init__(self, cmd, timeout, env=None, stdin=False):
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        self.deadline, self.timed_out = time.monotonic() + timeout, False
+        self.steps = [signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)]   # what is left to try
+        self.queue = queue.Queue(maxsize=256)
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        # Output is read as bytes: text mode would turn the \r of spinners into as many lines.
+        try:
+            for chunk in iter(lambda: os.read(self.proc.stdout.fileno(), 65536), b""):
+                self.queue.put(chunk)
+        finally:
+            self.queue.put(None)
+
+    def _expire(self):
+        """The time is up: stop the command, then kill it. False when there is nothing left to try."""
+        self.timed_out = True
+        if not self.steps:
+            return False
+        sig = self.steps.pop(0)
+        try:
+            os.killpg(self.proc.pid, sig)
+        except AttributeError:   # Windows (development only): no process groups
+            self.proc.kill()
+        except OSError:
+            pass   # already ended
+        self.deadline = time.monotonic() + KILL_GRACE
+        return True
+
+    def __iter__(self):
+        ended = None
+        while True:
+            now = time.monotonic()
+            if self.proc.poll() is not None:
+                ended = ended or now
+                if now - ended > KILL_GRACE:
+                    return   # the command is over: a service it started still holds the output
+            if now >= self.deadline:
+                if not self._expire():
+                    return
+                continue
+            try:
+                chunk = self.queue.get(timeout=min(0.5, self.deadline - now))
+            except queue.Empty:
+                continue
+            if chunk is None:
+                return
+            yield chunk
+
+    def wait(self):
+        """Exit code of the command, 124 if it ran out of time."""
+        while True:
+            try:
+                code = self.proc.wait(timeout=max(0, self.deadline - time.monotonic()))
+                return 124 if self.timed_out else code
+            except subprocess.TimeoutExpired:
+                if not self._expire():
+                    return 124
+
+
 def stream_process(cmd, prefix, shipper, timeout, env=None, answer=None):
     """Run a command and stream its output line by line; returns (exit code, last line, error seen).
 
@@ -907,17 +984,8 @@ def stream_process(cmd, prefix, shipper, timeout, env=None, answer=None):
     Without `answer` the command gets no input. With it, `answer(prompt)` is shown every unfinished line the command
     leaves on screen (a question waiting for a reply) and returns None (not a question), or (reply, close): the reply
     to type (None for none), and whether to close the input afterwards, so that any later question reads end of file."""
-    # Output is read as bytes: text mode would turn the \r of spinners into as many lines.
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if answer else subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, env=env)
-    timed_out = []
-
-    def on_timeout():
-        timed_out.append(True)
-        proc.kill()
-
-    timer = threading.Timer(timeout, on_timeout)
-    timer.start()
+    output = CommandOutput(cmd, timeout, env, stdin=bool(answer))
+    proc, pending = output.proc, b""
     state = {"last": "", "error": False}
     cause = FailureCause()
 
@@ -930,44 +998,40 @@ def stream_process(cmd, prefix, shipper, timeout, env=None, answer=None):
         state["error"] = state["error"] or "[ERROR]" in line
 
     try:
-        if answer is None:
-            for raw in iter(proc.stdout.readline, b""):
+        for chunk in output:
+            *lines, pending = (pending + chunk).split(b"\n")
+            for raw in lines:
                 emit(clean_line(raw.decode("utf-8", "replace")))
-        else:
+            if answer is None:
+                continue
+            prompt = clean_line(pending.decode("utf-8", "replace"))
+            reply = answer(CSI_RE.sub("", prompt).strip()) if prompt and not proc.stdin.closed else None
+            if reply is None:
+                continue
+            text, close = reply
+            emit(prompt, f" \x1b[36m[{'answered ' + text if text is not None else 'no answer'}]\x1b[0m")
             pending = b""
-            for chunk in iter(lambda: os.read(proc.stdout.fileno(), 4096), b""):
-                *lines, pending = (pending + chunk).split(b"\n")
-                for raw in lines:
-                    emit(clean_line(raw.decode("utf-8", "replace")))
-                prompt = clean_line(pending.decode("utf-8", "replace"))
-                reply = answer(CSI_RE.sub("", prompt).strip()) if prompt and not proc.stdin.closed else None
-                if reply is None:
-                    continue
-                text, close = reply
-                emit(prompt, f" \x1b[36m[{'answered ' + text if text is not None else 'no answer'}]\x1b[0m")
-                pending = b""
-                try:
-                    if text is not None:
-                        proc.stdin.write(text.encode() + b"\n")
-                        proc.stdin.flush()
-                    if close:
-                        proc.stdin.close()
-                except OSError:
-                    pass   # the command already ended
-            if pending:
-                emit(clean_line(pending.decode("utf-8", "replace")))
-        code = proc.wait()
+            try:
+                if text is not None:
+                    proc.stdin.write(text.encode() + b"\n")
+                    proc.stdin.flush()
+                if close:
+                    proc.stdin.close()
+            except OSError:
+                pass   # the command already ended
+        if pending:
+            emit(clean_line(pending.decode("utf-8", "replace")))
+        code = output.wait()
     finally:
-        timer.cancel()
         if proc.stdin and not proc.stdin.closed:
             try:
                 proc.stdin.close()
             except OSError:
                 pass
-    if (code != 0 or state["error"]) and not timed_out and cause.text():
+    if (code != 0 or state["error"]) and not output.timed_out and cause.text():
         state["last"] = cause.text()
         shipper.write(f"{prefix}\x1b[31;1mCause: {state['last']}\x1b[0m\n")
-    return (124 if timed_out else code), state["last"], state["error"]
+    return code, state["last"], state["error"]
 
 
 def upgrade_step(ctid, shipper, autoremove=False):
@@ -1119,15 +1183,16 @@ def official_update_script(config, shipper):
 def apps_step(ctid, script, backup_storage, shipper):
     """Run the official update script for one LXC; returns (ok, message, note).
 
-    The script makes the backup itself when `backup_storage` is given."""
+    The script makes the backup itself when `backup_storage` is given, hence the longer limit."""
+    minutes = 150 if backup_storage else 60
     env = {**os.environ, "TERM": "xterm", "var_container": str(ctid), "var_unattended": "yes",
            "var_skip_confirm": "yes", "var_continue_on_error": "yes", "var_auto_reboot": "no",
            "var_backup": "yes" if backup_storage else "no"}
     if backup_storage:
         env["var_backup_storage"] = backup_storage
-    code, last, saw_error = stream_process(["bash", "-c", script], f"[CT {ctid}] ", shipper, 3600, env)
+    code, last, saw_error = stream_process(["bash", "-c", script], f"[CT {ctid}] ", shipper, minutes * 60, env)
     if code == 124:
-        return False, "timed out after one hour", "timed out after one hour"
+        return False, f"timed out after {minutes} minutes", f"timed out after {minutes} minutes"
     ok = code == 0 and not saw_error
     return ok, (last if ok else (last or f"exit code {code}"))[:200], ""
 
