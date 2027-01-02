@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.1] - 2027-01-02
+
 ### Changed
 - The README is shorter: the details are now in separate pages under `docs/`, with new screenshots.
 - After an update, only the containers concerned are checked again instead of all of them: the page is up to date
@@ -249,7 +251,8 @@ First public release.
 - Project versioning (`VERSION`, changelog, versions shown in the page footer, in the report and by `deploy.ps1`)
   and an automated test suite.
 
-[Unreleased]: https://github.com/Gamso/lxc-update-watch/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/Gamso/lxc-update-watch/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/Gamso/lxc-update-watch/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Gamso/lxc-update-watch/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Gamso/lxc-update-watch/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/Gamso/lxc-update-watch/compare/v0.6.0...v0.6.1
