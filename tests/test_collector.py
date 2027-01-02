@@ -196,6 +196,36 @@ def test_stream_process_reports_the_exit_code_and_timeouts():
     assert c.stream_process(python_command("import time; time.sleep(30)"), "", Shipper(), 0.5)[0] == 124
 
 
+@pytest.mark.skipif(not hasattr(c.os, "killpg") or shutil.which("bash") is None, reason="needs process groups and bash")
+@pytest.mark.parametrize("script", [
+    "sleep 30; echo late",                                   # bash waits for its child, which holds the output
+    "trap '' TERM; sleep 30; sleep 30; echo late",           # ignores the request to stop: killed
+    "setsid sleep 30 & sleep 30",                            # one of them left the group: not waited for
+    "while :; do echo noise; done",                          # never silent
+    "exec >&- 2>&-; sleep 30",                               # closed its output, still running
+])
+def test_a_command_and_its_children_never_outlive_the_limit(monkeypatch, script):
+    monkeypatch.setattr(c, "KILL_GRACE", 0.5)
+    started = c.time.monotonic()
+    assert c.stream_process(["bash", "-c", script], "", Shipper(), 0.5)[0] == 124
+    assert c.time.monotonic() - started < 5
+
+
+@pytest.mark.skipif(not hasattr(c.os, "killpg") or shutil.which("bash") is None, reason="needs process groups and bash")
+def test_a_service_left_running_does_not_hold_the_job(monkeypatch):
+    monkeypatch.setattr(c, "KILL_GRACE", 0.5)
+    started = c.time.monotonic()
+    result = c.stream_process(["bash", "-c", "echo updated; setsid sleep 30 & exit 0"], "", Shipper(), 20)
+    assert result == (0, "updated", False) and c.time.monotonic() - started < 5
+
+
+@pytest.mark.skipif(not hasattr(c.os, "killpg") or shutil.which("bash") is None, reason="needs process groups and bash")
+def test_a_command_stopped_by_the_limit_can_clean_up_first():
+    shipper = Shipper()
+    script = "trap 'echo released; exit 1' TERM; sleep 30 & wait"
+    assert c.stream_process(["bash", "-c", script], "", shipper, 0.5)[0] == 124 and "released" in shipper.text
+
+
 PROMPTING = (
     "import sys\n"
     "def ask(q):\n"
