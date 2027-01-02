@@ -22,6 +22,8 @@ All notable changes to this project are documented here. The format follows
 - A Docker image known locally under several digests is no longer shown as having an update that never goes away.
 - A connection cut while talking to GitHub or a registry no longer makes the check of a container fail: the copy in
   the cache is used. A cached script can no longer be read, or run, while it is only half written.
+- When the console of a job goes over 1 MB, the end of each container is still shown: a container that succeeded no
+  longer looks failed, and a long job is no longer taken for a dead one.
 
 ## [0.8.0] - 2026-12-26
 
