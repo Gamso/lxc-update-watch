@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
   own backup gets 2 h 30 instead of one hour.
 - The page no longer freezes for up to 30 seconds when a browser opens a connection in advance without using it: the
   service runs with 16 threads.
+- New versions of Docker images with more than 10,000 tags are found (Immich for example). Checking such an
+  image takes longer: about 12 seconds for Immich and its 36,000 tags.
 
 ## [0.8.0] - 2026-12-26
 
