@@ -121,6 +121,9 @@ def test_apt_application(monkeypatch):
     assert (app["installed"], app["latest"], app["update"]) == ("2026.10.4", "2026.10.7", True)
     monkeypatch.setattr(c, "pct_exec", lambda *a, **k: (0, ""))
     assert c.apt_app_status("103", {"apt_package": "cloudflared"}, [])["error"] == "package_not_installed"
+    monkeypatch.setattr(c, "pct_exec", lambda *a, **k: (0, "2026.10.4"))
+    assert c.apt_app_status("103", {"apt_package": "cloudflared"}, [])["update"] is False
+    assert c.apt_app_status("103", {"apt_package": "cloudflared"}, None)["error"] == "latest_version_unavailable"
 
 
 def test_manual_application_errors_are_codes(monkeypatch):
@@ -150,6 +153,20 @@ def test_os_updates_are_unknown_when_the_lists_cannot_be_refreshed(monkeypatch, 
     assert c.os_updates("1") == (osid, None, [])
     monkeypatch.setattr(c, "pct_exec", fake_os(osid, 124, ""))  # timed out
     assert c.os_updates("1") == (osid, None, [])
+
+
+def test_an_unreachable_repository_is_an_error_for_apt():
+    # Without the option, `apt-get update` exits with 0 and the container looks up to date.
+    for script in (c.APT_CHECK_SCRIPT, c.UPGRADE_SCRIPT):
+        assert "APT::Update::Error-Mode=any update" in script and script.count("update -qq") == 1
+
+
+def test_an_application_from_apt_is_unknown_when_the_lists_are(monkeypatch):
+    monkeypatch.setattr(c, "os_updates", lambda ctid: ("debian", None, []))
+    monkeypatch.setattr(c, "pct_exec", lambda *a, **k: (0, "1.0"))
+    monkeypatch.setattr(c, "docker_status", lambda *a: [])
+    ct = c.collect_one(("103", "running", "x"), {"apps": {"103": {"name": "cf", "apt_package": "cf"}}}, {})
+    assert ct["app"] == {"name": "cf", "error": "latest_version_unavailable"}
 
 
 # ---------------------------------------------------------------- streaming
@@ -1209,6 +1226,8 @@ CHROME = "/var/cache/apt/archives/google-chrome-stable_159.0.8154.112-1_amd64.de
     (["E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem."],
      "earlier installation interrupted, run dpkg --configure -a"),
     (["Temporary failure resolving 'deb.debian.org'", "write failed: No space left on device"], "disk full"),
+    (["E: Some index files failed to download. They have been ignored, or old ones used instead."],
+     "package repository unreachable"),
     (["something else went wrong"], "something else went wrong"),       # not recognized: the last line, as before
 ])
 def test_a_failure_reports_its_cause_instead_of_the_last_line(lines, expected):

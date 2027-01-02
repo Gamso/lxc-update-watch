@@ -5,7 +5,8 @@
 ## System
 
 Runs `apt-get upgrade` (never `dist-upgrade`) or `apk upgrade` in the containers with pending packages, in parallel.
-Services may restart, Docker included.
+Services may restart, Docker included. If a package repository cannot be reached, the update fails without installing
+anything.
 
 After a successful `apt-get upgrade` the downloaded packages are deleted from the cache (`apt-get clean`).
 

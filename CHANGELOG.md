@@ -9,6 +9,10 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 - The README is shorter: the details are now in separate pages under `docs/`, with new screenshots.
 
+### Fixed
+- A package repository that cannot be reached is no longer taken for "nothing to update": the container is shown as
+  *Unknown*, and its system update fails with the cause instead of ending well without installing anything.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added
