@@ -183,6 +183,13 @@ def python_command(code):
     return [sys.executable, "-c", code]
 
 
+def test_run_gives_the_error_output_only_when_asked():
+    command = python_command("import sys; print('out'); sys.stdout.flush(); sys.stderr.write('E: 401 Unauthorized')")
+    assert c.run(command) == (0, "out")
+    code, out = c.run(command, errors=True)
+    assert code == 0 and out.splitlines() == ["out", "E: 401 Unauthorized"]
+
+
 def test_stream_process_prefixes_lines_and_detects_errors():
     shipper = Shipper()
     code, last, saw_error = c.stream_process(

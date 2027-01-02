@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format follows
   longer looks failed, and a long job is no longer taken for a dead one.
 - When Proxmox does not give the list of containers, the page keeps its last report instead of becoming empty.
 - A container where Docker does not answer says so, instead of looking like a container without Docker.
+- *Upgrade the host* shows why a repository failed: the message of apt was lost. A repository that cannot be reached is
+  reported too.
+- The console no longer shows lines twice when the network is slow.
 
 ## [0.8.0] - 2026-12-26
 

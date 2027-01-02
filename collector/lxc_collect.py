@@ -60,9 +60,11 @@ VERSION = read_version()
 
 # ---------------------------------------------------------------- Proxmox helpers
 
-def run(cmd, timeout=120):
+def run(cmd, timeout=120, errors=False):
+    """(exit code, output) of a command; with `errors`, what it writes on its error output too."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if errors else subprocess.PIPE,
+                           text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return 124, ""
     return p.returncode, p.stdout.strip()
@@ -1554,7 +1556,7 @@ def upgrade_host(job, config, shipper):
     # package versions the mirror no longer has. A repository that fails (an enterprise repository without a
     # subscription, a mirror down) is not a reason to stop: the upgrade then works with the lists it has.
     shipper.write("[PVE] Refreshing the package lists (apt-get update)\n")
-    code, out = run(["env", "LC_ALL=C", "apt-get", "update"], timeout=600)
+    code, out = run(["env", "LC_ALL=C", "apt-get", "-o", "APT::Update::Error-Mode=any", "update"], timeout=600, errors=True)
     if code != 0:
         problems = [line for line in out.splitlines() if line.startswith(("E:", "W:", "Err:"))][-3:]
         shipper.write("[PVE] apt-get update reported errors, continuing with the lists as they are"

@@ -94,7 +94,7 @@ class Shipper:
 def upgrade(monkeypatch, apt_output=APT_OUTPUT, config=None, code=0):
     """Run upgrade_host with a fake apt-get: returns (results, shipper text, commands run)."""
     commands = []
-    monkeypatch.setattr(c, "run", lambda cmd, timeout=120: (0, apt_output))
+    monkeypatch.setattr(c, "run", lambda cmd, timeout=120, errors=False: (0, apt_output))
 
     def fake_stream(cmd, prefix, shipper, timeout, env=None):
         commands.append((cmd, prefix, env))
@@ -136,7 +136,7 @@ def test_nothing_to_install_or_a_failing_apt(monkeypatch):
     assert results[0]["ok"] is False and "Setting up pve-manager" in results[0]["message"]
     results, _, _ = upgrade(monkeypatch, NO_KERNEL, code=124)
     assert "timed out" in results[0]["message"]
-    monkeypatch.setattr(c, "run", lambda cmd, timeout=120: (100, ""))
+    monkeypatch.setattr(c, "run", lambda cmd, timeout=120, errors=False: (100, ""))
     assert "could not read" in c.upgrade_host({}, {}, Shipper())[0]["message"]
 
 
@@ -253,7 +253,7 @@ def test_the_host_list_cannot_be_sent_before_any_report(web, token_headers):
 def test_the_lists_are_refreshed_before_the_upgrade_and_read_again(monkeypatch):
     calls = []
 
-    def fake_run(cmd, timeout=120):
+    def fake_run(cmd, timeout=120, errors=False):
         calls.append(cmd[-1])
         if cmd[-1] == "update":
             return 0, ""
@@ -268,8 +268,9 @@ def test_the_lists_are_refreshed_before_the_upgrade_and_read_again(monkeypatch):
 def test_a_failing_list_refresh_does_not_stop_the_upgrade(monkeypatch):
     shipper = Shipper()
 
-    def fake_run(cmd, timeout=120):
+    def fake_run(cmd, timeout=120, errors=False):
         if cmd[-1] == "update":
+            assert errors       # apt-get writes what went wrong on its error output
             return 100, "Err:1 https://enterprise.proxmox.com/debian/pve trixie InRelease\n  401 Unauthorized"
         return 0, NO_KERNEL
 
