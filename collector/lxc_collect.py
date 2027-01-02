@@ -125,8 +125,11 @@ def host_updates():
 OS_CHECK_FAILED = "__LXCW_CHECK_FAILED__"
 # Both scripts print OS_CHECK_FAILED when the package lists cannot be refreshed or read: an empty output must only
 # ever mean "nothing to upgrade", never "the mirror was unreachable".
+# By default `apt-get update` exits with 0 when a repository cannot be reached (it keeps the old lists and only prints
+# a warning): with this option, known since apt 2.1 and ignored by older versions, it fails.
+APT_UPDATE = "apt-get -o APT::Update::Error-Mode=any update -qq"
 APT_CHECK_SCRIPT = (
-    f"apt-get update -qq >/dev/null 2>&1 || {{ echo {OS_CHECK_FAILED}; exit 0; }}; "
+    f"{APT_UPDATE} >/dev/null 2>&1 || {{ echo {OS_CHECK_FAILED}; exit 0; }}; "
     f"out=$(LC_ALL=C apt-get -s upgrade 2>/dev/null) || {{ echo {OS_CHECK_FAILED}; exit 0; }}; "
     "printf '%s\\n' \"$out\" | grep '^Inst'; true"
 )
@@ -347,8 +350,11 @@ def app_status(ctid, app_cfg, github_token, cache):
 
 
 def apt_app_status(ctid, app_cfg, packages):
-    """Application installed with apt: an update exists when its package is in the list of pending upgrades."""
+    """Application installed with apt: an update exists when its package is in the list of pending upgrades (None when
+    that list could not be read)."""
     name, pkg = app_cfg.get("name", f"CT {ctid}"), app_cfg["apt_package"]
+    if packages is None:
+        return {"name": name, "error": "latest_version_unavailable"}
     for p in packages:
         m = APT_PKG_RE.match(p)
         if m and m.group(1) == pkg:
@@ -720,7 +726,7 @@ def collect_one(entry, config, cache, progress=None):
     report_step(progress, ctid, "app", "running")
     app_cfg = config.get("apps", {}).get(ctid)
     if app_cfg and "apt_package" in app_cfg:
-        ct["app"] = apt_app_status(ctid, app_cfg, ct["packages"])
+        ct["app"] = apt_app_status(ctid, app_cfg, ct["packages"] if ct["os_updates"] is not None else None)
     elif app_cfg:
         ct["app"] = app_status(ctid, app_cfg, config.get("github_token"), cache)
     elif config.get("auto_apps", True):
@@ -758,7 +764,7 @@ def safe_collect_one(entry, config, cache, progress=None):
 UPGRADE_SCRIPT = (
     '. /etc/os-release 2>/dev/null; '
     'case "$ID" in '
-    'debian|ubuntu) export DEBIAN_FRONTEND=noninteractive LC_ALL=C; apt-get update -qq && '
+    'debian|ubuntu) export DEBIAN_FRONTEND=noninteractive LC_ALL=C; ' + APT_UPDATE + ' && '
     'apt-get -y -o Dpkg::Options::=--force-confold upgrade && { apt-get clean || true; };; '
     'alpine) apk update && apk upgrade;; '
     '*) echo "unsupported OS"; exit 2;; esac'
@@ -864,6 +870,7 @@ FAILURE_CAUSES = [(re.compile(pattern, re.IGNORECASE), phrase) for pattern, phra
     (r"unmet dependencies|held broken packages", "unmet dependencies"),
     (r"temporary failure (?:in name resolution|resolving)|could not resolve", "DNS name resolution failed"),
     (r"NO_PUBKEY|EXPKEYSIG|repository .* is not signed", "repository signature refused"),
+    (r"some index files failed to download", "package repository unreachable"),
 )]
 DPKG_ERROR_RE = re.compile(r"^dpkg: error processing (?:package|archive) (\S+)")
 
