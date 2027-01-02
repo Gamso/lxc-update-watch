@@ -20,6 +20,8 @@ All notable changes to this project are documented here. The format follows
 - New versions of Docker images with more than 10,000 tags are found (Immich for example). Checking such an
   image takes longer: about 12 seconds for Immich and its 36,000 tags.
 - A Docker image known locally under several digests is no longer shown as having an update that never goes away.
+- A connection cut while talking to GitHub or a registry no longer makes the check of a container fail: the copy in
+  the cache is used. A cached script can no longer be read, or run, while it is only half written.
 
 ## [0.8.0] - 2026-12-26
 

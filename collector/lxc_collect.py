@@ -20,6 +20,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -263,6 +264,29 @@ def unavailable(code):
     return "github_rate_limited" if GITHUB_RATE_LIMITED.is_set() else code
 
 
+# What a request can raise: a refused or dropped connection, a timeout and an HTTP error are all OSError; a reply cut
+# halfway is not.
+NETWORK_ERRORS = (OSError, http.client.HTTPException)
+
+
+def write_cache(path, text):
+    """Write a cache file in one step: another thread, or the next run after a full disk, must never read half of it
+    (some of these files are scripts that run as root). Best effort."""
+    tmp = None
+    try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=CACHE_DIR, prefix="tmp-")
+        with open(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            if tmp:
+                os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def cached_fetch(url, ttl, token=None):
     """GET with a disk cache (spares GitHub); returns None when unavailable and nothing is cached."""
     path = os.path.join(CACHE_DIR, hashlib.sha1(url.encode()).hexdigest())
@@ -278,7 +302,7 @@ def cached_fetch(url, ttl, token=None):
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as resp:
             text = resp.read().decode("utf-8", "replace")
-    except (urllib.error.URLError, TimeoutError) as e:
+    except NETWORK_ERRORS as e:
         if isinstance(e, urllib.error.HTTPError) and "api.github.com" in url and is_rate_limited(e):
             GITHUB_RATE_LIMITED.set()
         try:
@@ -286,12 +310,7 @@ def cached_fetch(url, ttl, token=None):
                 return f.read()
         except OSError:
             return None
-    try:
-        os.makedirs(CACHE_DIR, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text)
-    except OSError:
-        pass
+    write_cache(path, text)
     return text
 
 
@@ -317,7 +336,7 @@ def pve_script_release(name, repo_name, cache):
                     var = RELEASE_VAR_RE.search(text)
                     pinned = var.group(1) if var else None
                 cache[key] = {"repo": repo, "pinned": pinned}
-        except (urllib.error.URLError, ValueError, TimeoutError):
+        except (*NETWORK_ERRORS, ValueError):
             pass
     return cache[key]
 
@@ -464,7 +483,7 @@ def registry_digest(registry, repo, tag, auth, cache):
     try:
         headers, _ = registry_request(registry, repo, url, auth, cache, method="HEAD", accept=MANIFEST_ACCEPT)
         digest = headers.get("Docker-Content-Digest")
-    except (urllib.error.URLError, KeyError, ValueError, TimeoutError, OSError):
+    except (*NETWORK_ERRORS, KeyError, ValueError):
         digest = None
     cache[key] = digest
     return digest
@@ -487,7 +506,7 @@ def registry_tags(registry, repo, auth, cache):
             url = urllib.parse.urljoin(f"https://{host}/", link.group(1))
         else:
             print(f"{registry}/{repo}: more than {TAG_PAGES * 1000} tags, a newer version may be missed", file=sys.stderr)
-    except (urllib.error.URLError, KeyError, ValueError, TimeoutError, OSError):
+    except (*NETWORK_ERRORS, KeyError, ValueError):
         tags = None
     cache[key] = tags
     return tags
