@@ -112,17 +112,42 @@ def load_job():
     return read_json(JOB_FILE)
 
 
-def refresh_requested_at():
-    """Time of the pending refresh request, or None."""
+def refresh_request():
+    """The pending refresh request: (time, containers to check again or None for all of them); (None, None) without one."""
     try:
-        return datetime.fromisoformat(read_json(REFRESH_FILE)["requested_at"])
+        request_ = read_json(REFRESH_FILE)
+        return datetime.fromisoformat(request_["requested_at"]), request_.get("ctids")
     except (TypeError, ValueError, KeyError):
-        return None
+        return None, None
 
 
-def request_refresh():
-    if refresh_requested_at() is None:
-        write_json(REFRESH_FILE, {"requested_at": now_iso()})
+def refresh_requested_at():
+    return refresh_request()[0]
+
+
+def request_refresh(ctids=None):
+    """Ask for a check of these containers, or of everything: a full check already asked for covers the others."""
+    requested, pending = refresh_request()
+    if requested and pending is None:
+        return
+    if ctids is not None:
+        ctids = sorted({*ctids, *(pending or [])})
+    write_json(REFRESH_FILE, {"requested_at": now_iso(), "ctids": ctids})
+
+
+def last_report(state):
+    """Time of the last report, partial or not: the open pages reload when it changes."""
+    return (state.get("rechecked_at") or state["checked_at"]) if state else None
+
+
+def merge_partial(state, report):
+    """The last full report with the containers of a partial one in place of the old ones (or gone, if Proxmox no longer
+    has them). `checked_at` stays the time of the last full check."""
+    replaced = {*report["partial"], *(ct["ctid"] for ct in report["containers"])}
+    kept = [ct for ct in state["containers"] if ct["ctid"] not in replaced]
+    changed = {key: report[key] for key in ("started_at", "collector_version", "backup_storage") if key in report}
+    return {**state, **changed, "rechecked_at": report["checked_at"],
+            "containers": sorted(kept + report["containers"], key=lambda ct: ct["ctid"])}
 
 
 def now_iso():
@@ -511,6 +536,7 @@ def build_view(state, tr):
     return {
         "host": state.get("host", ""),
         "checked_raw": state["checked_at"],
+        "last_report": last_report(state),
         "checked_at": checked.astimezone().strftime(tr("date_fmt")),
         "notices": [n for n in notices(state, tr) if n["key"] not in hidden],
         "refreshing": refresh_requested_at() is not None,
@@ -629,7 +655,7 @@ def api_state():
 def api_status():
     state = load_state()
     job = load_job()
-    return jsonify(checked_at=state["checked_at"] if state else None,
+    return jsonify(checked_at=state["checked_at"] if state else None, last_report=last_report(state),
                    refreshing=refresh_requested_at() is not None,
                    job=job["status"] if job else None, job_id=job["id"] if job else None, version=VERSION)
 
@@ -647,6 +673,16 @@ def api_report():
         started = datetime.fromisoformat(report.get("started_at", report["checked_at"]))
     except ValueError:
         api_error(400, "invalid_date", "invalid date")
+    partial = report.get("partial")   # the containers a job has just updated, checked again alone
+    if partial is not None:
+        if not (isinstance(partial, list) and all(type(ctid) is int for ctid in partial)
+                and all(isinstance(ct, dict) and type(ct.get("ctid")) is int for ct in report["containers"])):
+            api_error(400, "invalid_report", "invalid report")
+        state = load_state()
+        if not state:   # nothing to complete: everything must be checked
+            request_refresh()
+            return jsonify(ok=True, containers=0)
+        report = merge_partial(state, report)
     write_json(STATE_FILE, report)
     hidden = hidden_notices()
     if hidden:   # forget those that are over: the same notice coming back later is a new one
@@ -654,8 +690,9 @@ def api_report():
         write_json(HIDDEN_FILE, [key for key in hidden if key in current])
     PROGRESS_FILE.unlink(missing_ok=True)  # the collection is complete: the live view is over
     # A request made while the collector was running is not covered by this report and stays pending.
-    requested = refresh_requested_at()
-    if requested and requested <= started:
+    requested, asked = refresh_request()
+    covered = partial is None or (asked is not None and set(asked) <= set(partial))
+    if requested and requested <= started and covered:
         REFRESH_FILE.unlink(missing_ok=True)
     return jsonify(ok=True, containers=len(report["containers"]))
 
@@ -733,7 +770,7 @@ def api_progress_get():
     """Live view of a collection: step of every container, with the badges already rendered and translated."""
     tr = translator()
     state = load_state()
-    result = {"checked_at": state["checked_at"] if state else None}
+    result = {"checked_at": state["checked_at"] if state else None, "last_report": last_report(state)}
     progress = load_progress()
     if not progress:
         return jsonify(active=False, **result)
@@ -857,7 +894,7 @@ def api_actions():
                    ctids=sorted({ctid for ctids in targets.values() for ctid in ctids}))
     LOG_FILE.unlink(missing_ok=True)
     write_json(JOB_FILE, job)
-    request_refresh()  # the list must be checked again once the updates are installed
+    request_refresh(job["ctids"])   # these containers must be checked again once the updates are installed
     return jsonify(job), 202
 
 
@@ -894,7 +931,8 @@ def api_jobs_pending():
     require_token()
     note_collector()
     job = close_orphaned_job(load_job())
-    return jsonify(refresh=refresh_requested_at() is not None,
+    requested, ctids = refresh_request()
+    return jsonify(refresh=requested is not None, refresh_ctids=ctids,
                    job=job if job and job["status"] == "pending" and job_is_active(job) else None)
 
 

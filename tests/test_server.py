@@ -143,6 +143,68 @@ def test_a_request_made_during_a_collection_stays_pending(web, token_headers, sa
     assert web.get("/api/jobs/pending", headers=token_headers).get_json()["refresh"] is True
 
 
+def pending(web, token_headers):
+    answer = web.get("/api/jobs/pending", headers=token_headers).get_json()
+    return answer["refresh"], answer["refresh_ctids"]
+
+
+def partial_report(ctids, containers, started="2999-01-01T00:00:00+00:00"):
+    return {"started_at": started, "checked_at": started, "partial": ctids, "containers": containers, "collector_version": "9"}
+
+
+def test_an_update_only_asks_for_its_containers_to_be_checked_again(web, token_headers, sample_report):
+    post_report(web, token_headers, {**sample_report, "host_updates": {"count": 0, "packages": []}})
+    before = web.get("/api/status").get_json()
+    web.post("/api/actions", json={"action": "upgrade_os", "ctids": [100]})
+    assert pending(web, token_headers) == (True, [100])
+    fresh = {**sample_report["containers"][0], "os_updates": 0, "packages": []}
+    post_report(web, token_headers, partial_report([100], [fresh]))
+    state, after = web.get("/api/state").get_json(), web.get("/api/status").get_json()
+    assert [ct["ctid"] for ct in state["containers"]] == [ct["ctid"] for ct in sample_report["containers"]]
+    assert state["containers"][0]["os_updates"] == 0 and state["containers"][1:] == sample_report["containers"][1:]
+    assert state["host_updates"]["count"] == 0 and state["collector_version"] == "9"
+    # The time of the last full check does not move, but the open pages see that there is something new.
+    assert after["checked_at"] == before["checked_at"] and after["last_report"] != before["last_report"]
+    assert f'"lastCheck": "{after["last_report"]}"' in web.get("/").get_data(as_text=True)
+    assert web.get("/api/progress").get_json()["last_report"] == after["last_report"]
+    assert pending(web, token_headers) == (False, None)
+    post_report(web, token_headers, sample_report)
+    assert "rechecked_at" not in web.get("/api/state").get_json()
+
+
+def test_a_container_deleted_meanwhile_leaves_the_page(web, token_headers, sample_report):
+    post_report(web, token_headers, sample_report)
+    post_report(web, token_headers, partial_report([100], []))
+    assert 100 not in [ct["ctid"] for ct in web.get("/api/state").get_json()["containers"]]
+
+
+def test_a_full_check_asked_meanwhile_is_not_lost(web, token_headers, sample_report):
+    post_report(web, token_headers, sample_report)
+    web.post("/api/actions", json={"action": "upgrade_os", "ctids": [100]})
+    web.post("/api/refresh", json={})                                       # "Check now" takes over
+    assert pending(web, token_headers) == (True, None)
+    post_report(web, token_headers, partial_report([100], []))
+    assert pending(web, token_headers) == (True, None)                      # still to be done
+    post_report(web, token_headers, {**sample_report, "started_at": "2999-01-01T00:00:00+00:00"})
+    assert pending(web, token_headers) == (False, None)
+
+
+def test_containers_to_check_again_add_up(web, token_headers, sample_report):
+    import app as web_app
+    post_report(web, token_headers, sample_report)
+    web_app.request_refresh([102])
+    web_app.request_refresh([100])
+    post_report(web, token_headers, partial_report([100], []))
+    assert pending(web, token_headers) == (True, [100, 102])                # 102 was not in that report
+
+
+def test_a_partial_report_without_a_full_one_asks_for_everything(web, token_headers, sample_report):
+    post_report(web, token_headers, partial_report([100], sample_report["containers"][:1]))
+    assert web.get("/api/state").status_code == 404 and pending(web, token_headers) == (True, None)
+    bad = partial_report(["100"], [])
+    assert web.post("/api/report", json=bad, headers=token_headers).status_code == 400
+
+
 # ---------------------------------------------------------------- jobs
 
 

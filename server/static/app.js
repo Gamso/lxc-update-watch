@@ -29,7 +29,7 @@
   function watch() { if (!timer) timer = setInterval(poll, 5000); }
   function poll() {
     fetch('/api/status').then(function (r) { return r.json(); }).then(function (s) {
-      if (s.job_id !== jobId || s.job !== jobStatus || (!s.refreshing && s.checked_at !== lastCheck)) reloadKeepingConsole();
+      if (s.job_id !== jobId || s.job !== jobStatus || (!s.refreshing && s.last_report !== lastCheck)) reloadKeepingConsole();
     }).catch(function () {});
   }
 
@@ -418,7 +418,7 @@
   }
   function pullProgress() {
     fetch('/api/progress').then(function (r) { return r.json(); }).then(function (d) {
-      if (d.checked_at !== lastCheck) {  // the report is complete: show the final, re-sorted page
+      if (d.last_report !== lastCheck) {  // the report is complete: show the final, re-sorted page
         clearInterval(progressTimer);
         setTimeout(reloadKeepingConsole, 900);
       } else if (d.active) {
