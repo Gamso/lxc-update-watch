@@ -33,7 +33,7 @@ TOKEN = os.environ.get("LXC_WATCH_TOKEN", "")
 CONTAINER_ACTIONS = ("upgrade_os", "update_apps", "update_docker")
 JOB_ACTIONS = set(CONTAINER_ACTIONS) | {"upgrade_host"}
 BACKUP_ACTIONS = ("update_apps", "update_docker")
-LOG_MAX_BYTES = 1_000_000
+LOG_MAX_BYTES = 1_000_000      # beyond it, only what tells how each container ended is kept
 HISTORY_SHOWN = 20             # finished jobs listed in the History tab
 HISTORY_KEPT = 50              # more are kept, so that a failure stays on its row after many updates of other containers
 PROGRESS_MAX_AGE_S = 600       # a collection that sent nothing for this long is considered dead
@@ -919,6 +919,10 @@ def api_job_result(job_id):
     return jsonify(ok=True)
 
 
+# The lines of the collector that say how a container or the whole job ended (finish, stream_process and run_job).
+LOG_ESSENTIAL_RE = re.compile(r"== finished: (?:ok|failed) ==|Cause: |^== Done: ")
+
+
 @app.post("/api/jobs/<job_id>/log")
 @serialized
 def api_job_log_append(job_id):
@@ -927,11 +931,15 @@ def api_job_log_append(job_id):
     text = str((request.get_json(silent=True) or {}).get("text", ""))
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     size = LOG_FILE.stat().st_size if LOG_FILE.exists() else 0
-    if size < LOG_MAX_BYTES:
-        with LOG_FILE.open("a", encoding="utf-8", newline="") as f:
-            f.write(text)
-            if size + len(text.encode()) >= LOG_MAX_BYTES:
-                f.write("\n[output truncated: size limit reached]\n")
+    if size >= LOG_MAX_BYTES:
+        text = "".join(f"{line}\n" for line in text.split("\n") if LOG_ESSENTIAL_RE.search(line))
+        if size >= 2 * LOG_MAX_BYTES:
+            text = ""
+    with LOG_FILE.open("a", encoding="utf-8", newline="") as f:
+        f.write(text)
+        if size < LOG_MAX_BYTES <= size + len(text.encode()):
+            f.write("\n[output truncated: size limit reached, only the end of each container follows]\n")
+    LOG_FILE.touch()   # even when nothing was kept: the time of the last output tells that the job is alive
     return jsonify(ok=True)
 
 

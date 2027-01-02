@@ -245,6 +245,29 @@ def test_log_is_capped(web, token_headers, sample_report, monkeypatch):
     assert "output truncated" in text and len(text) < 300
 
 
+def test_a_full_log_still_tells_how_each_container_ended(web, token_headers, sample_report, monkeypatch):
+    import os
+
+    import app as web_app
+    monkeypatch.setattr(web_app, "LOG_MAX_BYTES", 1000)
+    post_report(web, token_headers, sample_report)
+    job = web.post("/api/actions", json={"action": "upgrade_os"}).get_json()
+    log_url = f"/api/jobs/{job['id']}/log"
+    web.post(log_url, json={"text": "[CT 100] output\n" * 100}, headers=token_headers)
+    end = ("[CT 102] more output\n[CT 102] \x1b[31;1mCause: disk full\x1b[0m\n"
+           "[CT 102] \x1b[31;1m== finished: failed ==\x1b[0m\n[CT 100] \x1b[32;1m== finished: ok ==\x1b[0m\n"
+           "\n== Done: 1 succeeded, 1 failed ==\n")
+    web.post(log_url, json={"text": end}, headers=token_headers)
+    after = web.get(log_url).get_json()["text"].split("container follows]\n")[1]
+    assert after == end.replace("[CT 102] more output\n", "").replace("\n\n", "\n")
+    os.utime(web_app.LOG_FILE, (0, 0))
+    web.post(log_url, json={"text": "[CT 100] output\n"}, headers=token_headers)      # not kept, but a sign of life
+    assert web_app.LOG_FILE.stat().st_mtime > 1_000_000_000
+    for _ in range(50):
+        web.post(log_url, json={"text": end}, headers=token_headers)
+    assert web_app.LOG_FILE.stat().st_size < 3000
+
+
 def test_unknown_job_is_a_404(web, token_headers):
     assert web.post("/api/jobs/nope/start", headers=token_headers).status_code == 404
     assert web.get("/api/jobs/nope/log").status_code == 404
