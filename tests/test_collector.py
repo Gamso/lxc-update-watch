@@ -1014,6 +1014,19 @@ def test_an_image_pulled_again_but_not_restarted_is_an_update(monkeypatch):
     assert c.docker_status("1", {}, {}) == [{"image": "nginx:latest", "update": True}]
 
 
+@pytest.mark.parametrize("digests, update", [
+    (["app@sha256:old", "app@sha256:new"], False),       # the tag was published again with the same content
+    (["app@sha256:new", "app@sha256:old"], False),
+    (["app@sha256:old", "app@sha256:older"], True),
+    (["mirror/app@sha256:new", "app@sha256:old"], True),   # the digest of another repository does not count
+    (["docker.io/app@sha256:new"], False),               # written another way, but the only one
+])
+def test_every_digest_of_a_local_image_is_compared(monkeypatch, digests, update):
+    monkeypatch.setattr(c, "pct_exec", lambda *a, **k: (0, f"app:latest\t{json.dumps(digests)}"))
+    monkeypatch.setattr(c, "registry_digest", lambda *a: "sha256:new")
+    assert c.docker_status("1", {}, {}) == [{"image": "app:latest", "update": update}]
+
+
 def test_newer_tag_keeps_the_shape_of_the_running_tag():
     tags = ["1.2.0", "1.2.1", "1.2.2", "1.10.0", "1.3.0-rc1", "2.0", "latest", "v9.9.9", "1.2.3-alpine", "01.9.9"]
     assert c.newer_tag("1.2.1", tags) == "1.10.0"

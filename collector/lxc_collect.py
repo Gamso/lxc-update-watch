@@ -549,15 +549,17 @@ def docker_status(ctid, auth, cache, new_tags=True):
             entry["local"] = True  # built locally: no registry to compare with
         else:
             registry, repo, tag, name = parsed
-            local = next((d.split("@", 1)[1] for d in digests if d.split("@", 1)[0] == name), None)
-            local = local or (digests[0].split("@", 1)[1] if len(digests) == 1 else None)
+            # An image can have several digests under the same name: a tag published again with the same content for this
+            # platform adds one, next to the old one.
+            local = {d.split("@", 1)[1] for d in digests if d.split("@", 1)[0] == name}
+            local = local or ({digests[0].split("@", 1)[1]} if len(digests) == 1 else set())
             remote = registry_digest(registry, repo, tag, auth, cache)
             if not local:
                 entry["error"] = "local_digest_not_found"
             elif not remote:
                 entry["error"] = "registry_unreachable"
             else:
-                entry["update"] = local != remote
+                entry["update"] = remote not in local
             if new_tags and VERSION_TAG.match(tag):
                 tags = registry_tags(registry, repo, auth, cache)
                 latest = newer_tag(tag, tags)
