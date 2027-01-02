@@ -194,7 +194,7 @@
 <footer class="sub">lxc-update-watch v{{ version }}{% if view and view.collector_version %} · collector v{{ view.collector_version }}{% endif %}</footer>
 </main>
 {# Also before the first report: the page can ask for the first check and reloads itself when it arrives. #}
-<script>window.LXCW = {{ {'i18n': i18n, 'lastCheck': view.checked_raw if view else None,
+<script>window.LXCW = {{ {'i18n': i18n, 'lastCheck': view.last_report if view else None,
   'jobId': view.job.id if view and view.job else None, 'jobStatus': view.job.status if view and view.job else None,
   'jobActive': view.job_active if view else False, 'refreshing': view.refreshing if view else refreshing}|tojson }};</script>
 <script src="{{ url_for('static', filename='app.js', v=version) }}"></script>

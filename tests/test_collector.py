@@ -343,27 +343,47 @@ def pending_state(monkeypatch, pending):
 
 def test_nothing_requested_means_nothing_to_do(monkeypatch):
     ran = pending_state(monkeypatch, {"refresh": False, "job": None})
-    assert c.handle_requests({}) is False and ran == []
+    assert c.handle_requests({}) == (False, None) and ran == []
 
 
 def test_a_check_request_runs_a_collection(monkeypatch):
     ran = pending_state(monkeypatch, {"refresh": True, "job": None})
-    assert c.handle_requests({}) is True and ran == []
+    assert c.handle_requests({}) == (True, None) and ran == []
 
 
 
 
 def test_updates_are_followed_by_a_check(monkeypatch):
     # the service asks for the check itself when it records a system or application update
-    ran = pending_state(monkeypatch, {"refresh": True, "job": {"action": "update_apps"}})
-    assert c.handle_requests({}) is True and ran == ["update_apps"]
+    ran = pending_state(monkeypatch, {"refresh": True, "refresh_ctids": [101], "job": {"action": "update_apps"}})
+    assert c.handle_requests({}) == (True, [101]) and ran == ["update_apps"]
 
 
 def test_an_unreachable_service_is_not_an_error(monkeypatch):
     def down(*args, **kwargs):
         raise OSError("down")
     monkeypatch.setattr(c, "server_call", down)
-    assert c.handle_requests({}) is False
+    assert c.handle_requests({}) == (False, None)
+
+
+@pytest.mark.parametrize("only, checked", [(None, [100, 101, 102]), ([101, 999], [101])])
+def test_after_an_update_only_its_containers_are_checked(monkeypatch, tmp_path, only, checked):
+    config = tmp_path / "config.json"
+    config.write_text('{"server_url": "http://x", "token": "t"}', encoding="utf-8")
+    sent = {}
+    monkeypatch.setattr(c, "CONFIG_PATH", str(config))
+    monkeypatch.setattr(c, "run", lambda cmd, timeout=120: (0, ""))
+    monkeypatch.setattr(c, "list_containers", lambda: [(str(n), "running", "x") for n in (100, 101, 102)])
+    monkeypatch.setattr(c, "collect_one", lambda entry, *a: {"ctid": int(entry[0])})
+    monkeypatch.setattr(c, "host_updates", lambda: {"count": 0})
+    monkeypatch.setattr(c, "handle_requests", lambda config: (True, only))
+    monkeypatch.setattr(c, "server_call", lambda config, method, path, body=None, timeout=15: sent.update({path: body}) or {})
+    monkeypatch.setattr(c.sys, "argv", ["lxc_collect.py", "--if-requested"])
+    c.main()
+    report = sent["/api/report"]
+    assert [ct["ctid"] for ct in report["containers"]] == checked
+    assert report.get("partial") == only and ("host_updates" in report) is (only is None)
+    assert [ct["ctid"] for ct in sent["/api/progress"]["events"][0]["containers"]] == checked
 
 
 # ---------------------------------------------------------------- console per container

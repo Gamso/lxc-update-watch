@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 - The README is shorter: the details are now in separate pages under `docs/`, with new screenshots.
+- After an update, only the containers concerned are checked again instead of all of them: the page is up to date
+  sooner. Both the collector and the service must be redeployed, otherwise everything is still checked.
 
 ### Fixed
 - A package repository that cannot be reached is no longer taken for "nothing to update": the container is shown as

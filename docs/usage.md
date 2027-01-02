@@ -71,6 +71,9 @@ failures always stay visible. A failure shows its cause when the output tells it
 conflict between packages, DNS…) with the package concerned, otherwise the last line of the output. *Clear* removes the
 results of the last job.
 
+Once the job is over, only its containers are checked again. The date of the last check at the top of the page is the one
+of the last full check (every day, or with *Check now*).
+
 A container whose update failed also shows the date and the cause on its row, until the same type of update succeeds or
 until a check finds nothing left to install.
 

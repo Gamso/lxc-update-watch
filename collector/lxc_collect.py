@@ -1760,17 +1760,18 @@ def send_result(config, job_id, results):
 # ---------------------------------------------------------------- entry point
 
 def handle_requests(config):
-    """Run the job requested from the web page, if any. Returns True when a full check must follow.
+    """Run the job requested from the web page, if any. Returns (whether a check must follow, the containers to check
+    or None for all of them).
 
     The service asks for that check itself (a refresh request) when it records an update, so that the page shows
-    the new state."""
+    the new state of the containers concerned."""
     try:
         pending = server_call(config, "GET", "/api/jobs/pending", timeout=10)
     except (OSError, ValueError):  # unreachable service, dropped connection, reply that is not JSON
-        return False
+        return False, None
     if pending.get("job"):
         run_job(config, pending["job"])
-    return bool(pending.get("refresh"))
+    return bool(pending.get("refresh")), pending.get("refresh_ctids")
 
 
 def main():
@@ -1795,8 +1796,11 @@ def main():
         print("Note: server_url is not https, the token and the reports travel in clear text "
               "(see 'Encrypting the traffic' in docs/security.md).", file=sys.stderr)
 
-    if args.if_requested and not handle_requests(config):
-        return
+    only = None   # the containers to check again after an update; None: all of them
+    if args.if_requested:
+        wanted, only = handle_requests(config)
+        if not wanted:
+            return
 
     started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     cache = {}
@@ -1804,6 +1808,8 @@ def main():
         to_check = list_containers()
     except RuntimeError as e:   # the page keeps its last report
         sys.exit(f"Check abandoned: {e}")
+    if only is not None:
+        to_check = [entry for entry in to_check if int(entry[0]) in only]
     progress = None if args.dry_run else ProgressReporter(config, started_at)
     if progress:
         progress.event(type="start", containers=[{"ctid": int(c[0]), "name": c[2], "status": c[1]} for c in to_check])
@@ -1819,8 +1825,11 @@ def main():
         "backup_storage": config.get("backup_storage") or None,
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "containers": containers,
-        "host_updates": {**host_updates(), "allowed": bool(config.get("allow_host_upgrade", True))},
     }
+    if only is None:
+        report["host_updates"] = {**host_updates(), "allowed": bool(config.get("allow_host_upgrade", True))}
+    else:
+        report["partial"] = only   # the service keeps what it knows about the host and the other containers
 
     if args.dry_run:
         print(json.dumps(report, indent=2, ensure_ascii=False))
