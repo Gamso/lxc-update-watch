@@ -258,7 +258,7 @@
   // Live console: the collector streams the job output to the service and the page polls it. A line starting with
   // "[CT n]" belongs to container n: the tabs filter by container and show where each container stands.
   var consoleEl = document.getElementById('console'), tabsEl = document.getElementById('console-tabs');
-  var logOffset = 0, style = { fg: '', bold: false }, partial = '', activeCt = '', ctState = {}, ctColor = {};
+  var logOffset = 0, logAsked = false, style = { fg: '', bold: false }, partial = '', activeCt = '', ctState = {}, ctColor = {};
   var tabs = tabsEl ? [].slice.call(tabsEl.querySelectorAll('button[data-ct]')) : [];
   tabs.forEach(function (tab, i) {
     if (tab.dataset.ct) { ctState[tab.dataset.ct] = 'waiting'; ctColor[tab.dataset.ct] = 'k' + ((i - 1) % 6); }
@@ -321,7 +321,8 @@
     consoleEl.appendChild(line);
   }
   function pullLog() {
-    if (!consoleEl || !jobId) return;
+    if (!consoleEl || !jobId || logAsked) return;   // one request at a time: two would bring the same lines twice
+    logAsked = true;
     fetch('/api/jobs/' + jobId + '/log?offset=' + logOffset).then(function (r) { return r.json(); }).then(function (d) {
       var nearBottom = consoleEl.scrollHeight - consoleEl.scrollTop - consoleEl.clientHeight < 40;
       var lines = (partial + (d.text || '')).split('\n');
@@ -333,7 +334,7 @@
         Object.keys(ctState).forEach(function (ct) { setState(ct, 'failed'); });  // never finished: interrupted
       }
       if (lines.length && nearBottom) consoleEl.scrollTop = consoleEl.scrollHeight;
-    }).catch(function () {});
+    }).catch(function () {}).then(function () { logAsked = false; });
   }
   // The page reloads itself when a job or a check ends: keep the console open on the same tab for the same job.
   function reloadKeepingConsole() {
