@@ -1084,6 +1084,22 @@ def test_registry_tags_follow_the_pagination(monkeypatch):
              "https://ghcr.io/v2/o/app/tags/list?last=b&n=1000": ({}, b'{"tags": ["c"]}')}
     monkeypatch.setattr(c, "registry_request", lambda registry, repo, url, auth, cache, **k: pages[url])
     assert c.registry_tags("ghcr.io", "o/app", {}, {}) == ["a", "b", "c"]
+
+
+def test_the_newest_tags_of_a_very_long_list_are_read(monkeypatch, capsys):
+    # ghcr.io lists the oldest tags first: 36 pages for Immich, the current version in the last one.
+    def pages(registry, repo, url, auth, cache, **k):
+        number = int(url.rsplit("page=", 1)[1]) if "page=" in url else 1
+        link = {"Link": f'</v2/o/app/tags/list?page={number + 1}>; rel="next"'} if number < last else {}
+        return link, json.dumps({"tags": [f"v{number}.0.0"]}).encode()
+
+    monkeypatch.setattr(c, "registry_request", pages)
+    last = 36
+    assert c.newer_tag("v1.0.0", c.registry_tags("ghcr.io", "o/app", {}, {})) == "v36.0.0"
+    assert capsys.readouterr().err == ""
+    last = c.TAG_PAGES + 1                                       # still a limit, but no longer a silent one
+    c.registry_tags("ghcr.io", "o/app", {}, {})
+    assert "a newer version may be missed" in capsys.readouterr().err
 # ---------------------------------------------------------------- console output of the jobs
 
 def log_shipper(monkeypatch, outcome):

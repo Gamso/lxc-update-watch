@@ -396,7 +396,9 @@ DOCKER_LIST_SCRIPT = (
     "printf '%s\\t%s\\t%s\\n' \"$img\" \"$d\" \"$v\"; "
     "done"
 )
-TAG_PAGES = 10   # pages of 1000 tags read at most per repository
+# Pages of 1000 tags read at most per repository. Some registries (ghcr.io) list the oldest tags first and some projects
+# publish one per commit: stopping too early hides precisely the newest versions.
+TAG_PAGES = 100
 
 
 def parse_image(image):
@@ -483,6 +485,8 @@ def registry_tags(registry, repo, auth, cache):
             if not link:
                 break
             url = urllib.parse.urljoin(f"https://{host}/", link.group(1))
+        else:
+            print(f"{registry}/{repo}: more than {TAG_PAGES * 1000} tags, a newer version may be missed", file=sys.stderr)
     except (urllib.error.URLError, KeyError, ValueError, TimeoutError, OSError):
         tags = None
     cache[key] = tags
